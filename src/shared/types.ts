@@ -84,6 +84,8 @@ export interface TallyApi {
     list(): Promise<SessionSummary[]>
     create(name: string): Promise<Session>
     open(id: string): Promise<SessionFile>
+    /** Moves the session file to the macOS Trash. */
+    delete(id: string): Promise<void>
     scan(id: string, code: string): Promise<ScanResult>
     overwrite(id: string, code: string, value: number): Promise<ScanResult>
   }

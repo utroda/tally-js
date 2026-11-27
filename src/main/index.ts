@@ -12,12 +12,13 @@ if (!app.isPackaged && process.env['TALLY_USER_DATA']) {
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const userData = app.getPath('userData') // ~/Library/Application Support/Tally
-const sessions = new SessionStore(join(userData, 'sessions'))
+const sessions = new SessionStore(join(userData, 'sessions'), (path) => shell.trashItem(path))
 const settings = new SettingsStore(join(userData, 'settings.json'))
 
 function registerIpc(): void {
   ipcMain.handle('sessions:list', () => sessions.list())
   ipcMain.handle('sessions:create', (_e, name: string) => sessions.create(String(name ?? '')))
+  ipcMain.handle('sessions:delete', (_e, id: string) => sessions.delete(String(id)))
   ipcMain.handle('sessions:open', (_e, id: string) => sessions.get(String(id)))
   ipcMain.handle('sessions:scan', (_e, id: string, code: string) =>
     sessions.scan(String(id), String(code))

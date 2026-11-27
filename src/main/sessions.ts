@@ -23,7 +23,14 @@ const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 export class SessionStore {
   private open = new Map<string, Low<SessionFile>>()
 
-  constructor(private dir: string) {}
+  /**
+   * @param trash Moves a file somewhere recoverable (the macOS Trash in the
+   *   app); injected so this class stays free of Electron imports.
+   */
+  constructor(
+    private dir: string,
+    private trash: (path: string) => Promise<void>
+  ) {}
 
   async list(): Promise<SessionSummary[]> {
     await mkdir(this.dir, { recursive: true })
@@ -67,6 +74,13 @@ export class SessionStore {
 
   async get(id: string): Promise<SessionFile> {
     return (await this.db(id)).data
+  }
+
+  /** Move a session's file to the Trash. It can be restored from there. */
+  async delete(id: string): Promise<void> {
+    if (!ID_PATTERN.test(id)) throw new Error(`Invalid session id: ${id}`)
+    this.open.delete(id)
+    await this.trash(this.path(id))
   }
 
   /** Record one scan (+1) of `rawCode`. */

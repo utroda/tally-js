@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import type { SessionSummary } from '@shared/types'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { go } from '../router'
 import { fmtDate, fmtNumber, fmtTime } from '../format'
 
@@ -8,15 +9,61 @@ const sessions = ref<SessionSummary[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
 
-onMounted(async () => {
+async function load(): Promise<void> {
   try {
     sessions.value = await window.tally.sessions.list()
+    error.value = null
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
     loading.value = false
   }
+}
+
+// "More actions" menu: one open at a time; any outside click closes it.
+const menuFor = ref<string | null>(null)
+const closeMenu = () => (menuFor.value = null)
+onMounted(() => {
+  void load()
+  window.addEventListener('click', closeMenu)
 })
+onBeforeUnmount(() => window.removeEventListener('click', closeMenu))
+
+function toggleMenu(id: string): void {
+  menuFor.value = menuFor.value === id ? null : id
+}
+
+// Delete
+const deleting = ref<SessionSummary | null>(null)
+const deleteBusy = ref(false)
+const deleteError = ref<string | null>(null)
+
+function askDelete(s: SessionSummary): void {
+  menuFor.value = null
+  deleteError.value = null
+  deleting.value = s
+}
+
+async function confirmDelete(): Promise<void> {
+  const target = deleting.value
+  if (!target || deleteBusy.value) return
+  deleteBusy.value = true
+  try {
+    await window.tally.sessions.delete(target.id)
+    deleting.value = null
+    await load()
+  } catch (e) {
+    deleteError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    deleteBusy.value = false
+  }
+}
+
+function deleteMessage(s: SessionSummary): string {
+  const units = `${fmtNumber(s.units)} ${s.units === 1 ? 'unit' : 'units'}`
+  const codes = `${fmtNumber(s.variants + s.unknown)} ${s.variants + s.unknown === 1 ? 'code' : 'codes'}`
+  return `${units} across ${codes}, started ${fmtDate(s.createdAt)}. The file moves to the Trash, so you can restore it from there.`
+}
 
 function detail(s: SessionSummary): string {
   const parts = [`Started ${fmtDate(s.createdAt)}`]
@@ -61,13 +108,7 @@ function detail(s: SessionSummary): string {
       </section>
 
       <section v-else-if="sessions.length" class="card list">
-        <button
-          v-for="s in sessions"
-          :key="s.id"
-          type="button"
-          class="row"
-          @click="go({ name: 'scan', sessionId: s.id })"
-        >
+        <div v-for="s in sessions" :key="s.id" class="row" @click="go({ name: 'scan', sessionId: s.id })">
           <span class="row-main">
             <span class="row-title">
               <span class="name">{{ s.name }}</span>
@@ -84,12 +125,41 @@ function detail(s: SessionSummary): string {
             <span class="stat-value">{{ fmtNumber(s.variants + s.unknown) }}</span>
             <span class="stat-label">codes</span>
           </span>
-          <span class="btn">Continue</span>
-        </button>
+          <button type="button" class="btn" @click.stop="go({ name: 'scan', sessionId: s.id })">Continue</button>
+          <span class="menu-wrap">
+            <button
+              type="button"
+              class="btn icon-btn"
+              :aria-label="`More actions for ${s.name}`"
+              aria-haspopup="menu"
+              :aria-expanded="menuFor === s.id"
+              @click.stop="toggleMenu(s.id)"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" />
+              </svg>
+            </button>
+            <span v-if="menuFor === s.id" role="menu" class="menu" @click.stop>
+              <button type="button" role="menuitem" class="menu-item danger" @click="askDelete(s)">Delete count…</button>
+            </span>
+          </span>
+        </div>
       </section>
 
+      <p v-if="deleteError" class="error" role="alert">Couldn't delete: {{ deleteError }}</p>
       <p class="footnote">Counts never change anything in Shopify. Files live in ~/Library/Application Support/Tally.</p>
     </main>
+
+    <ConfirmDialog
+      v-if="deleting"
+      :title="`Delete “${deleting.name}”?`"
+      :message="deleteMessage(deleting)"
+      confirm-label="Delete count"
+      danger
+      :busy="deleteBusy"
+      @cancel="deleting = null"
+      @confirm="confirmDelete"
+    />
   </div>
 </template>
 
@@ -147,20 +217,63 @@ h1 {
   color: var(--muted);
 }
 .list {
-  overflow: hidden;
+  overflow: visible;
+}
+.row:first-child {
+  border-radius: 16px 16px 0 0;
+}
+.row:last-child {
+  border-radius: 0 0 16px 16px;
+}
+.row:only-child {
+  border-radius: 16px;
 }
 .row {
-  width: 100%;
   display: flex;
   align-items: center;
   gap: 20px;
   padding: 20px 24px;
-  border: 0;
   border-bottom: 1px solid var(--border-soft);
   background: var(--surface);
-  color: var(--text);
+  cursor: pointer;
+}
+.icon-btn {
+  width: 40px;
+  padding: 0;
+  color: var(--muted);
+}
+.menu-wrap {
+  position: relative;
+}
+.menu {
+  position: absolute;
+  top: 44px;
+  right: 0;
+  z-index: 5;
+  min-width: 180px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.menu-item {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 14px;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
+}
+.menu-item:hover {
+  background: var(--bg);
+}
+.menu-item.danger {
+  color: var(--short);
 }
 .row:last-child {
   border-bottom: 0;
