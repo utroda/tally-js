@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tally — Review and export</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#1F5FBF}a:hover{color:#174A94}
+button,input{font-family:inherit}
+th{text-align:left;font-size:12px;font-weight:600;color:#4A505C;text-transform:uppercase;letter-spacing:0.04em;padding:10px 12px;border-bottom:1px solid #E2E4E9;background:#FAFBFC}
+td{padding:8px 12px;border-bottom:1px solid #F0F1F4;font-size:14px}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; background: #F4F5F7; font-family: Inter, system-ui, sans-serif; color: #16181D; display: flex; flex-direction: column">
+
+  <header style="height: 56px; flex-shrink: 0; display: flex; align-items: center; gap: 16px; padding: 0 20px; background: #FFFFFF; border-bottom: 1px solid #E2E4E9">
+    <div aria-hidden="true" style="display: flex; gap: 8px">
+      <span style="width: 12px; height: 12px; border-radius: 6px; background: #FF5F57"></span>
+      <span style="width: 12px; height: 12px; border-radius: 6px; background: #FEBC2E"></span>
+      <span style="width: 12px; height: 12px; border-radius: 6px; background: #28C840"></span>
+    </div>
+    <a href="Sessions.dc.html" style="margin-left: 12px; font-size: 14px; color: #4A505C; text-decoration: none">Sessions</a>
+    <span aria-hidden="true" style="color: #9AA0AB">/</span>
+    <span style="font-size: 15px; font-weight: 600">Year-end 2026 · Review</span>
+    <a href="Main.dc.html" style="margin-left: auto; height: 36px; padding: 0 14px; display: flex; align-items: center; border-radius: 8px; border: 1px solid #C9CDD5; color: #16181D; font-size: 14px; font-weight: 600; text-decoration: none">Back to scanning</a>
+    <button type="button" style="height: 36px; padding: 0 16px; border-radius: 8px; border: 0; background: #16181D; color: #FFFFFF; font-size: 14px; font-weight: 600">Export to Excel…</button>
+  </header>
+
+  <div style="display: flex; align-items: center; gap: 12px; padding: 16px 20px 0">
+    <div role="tablist" aria-label="Filter by status" style="display: flex; gap: 4px; padding: 4px; background: #E6E8EC; border-radius: 10px">
+      <button type="button" role="tab" aria-selected="false" style="height: 34px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; font-size: 14px; color: #16181D">All counted <span style="color: #4A505C">312</span></button>
+      <button type="button" role="tab" aria-selected="true" style="height: 34px; padding: 0 12px; border: 0; border-radius: 7px; background: #FFFFFF; font-size: 14px; font-weight: 600; color: #16181D; box-shadow: 0 1px 2px rgba(0,0,0,0.08)">Mismatched <span style="color: #9A2A2A">41</span></button>
+      <button type="button" role="tab" aria-selected="false" style="height: 34px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; font-size: 14px; color: #16181D">Not counted <span style="color: #9A2A2A">58</span></button>
+      <button type="button" role="tab" aria-selected="false" style="height: 34px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; font-size: 14px; color: #16181D">Unknown codes <span style="color: #9A3A0A">3</span></button>
+      <button type="button" role="tab" aria-selected="false" style="height: 34px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; font-size: 14px; color: #16181D">Duplicates <span style="color: #4A505C">1</span></button>
+    </div>
+    <label for="search" style="position: absolute; left: -9999px">Search</label>
+    <input id="search" placeholder="Search product, SKU or barcode" style="margin-left: auto; width: 260px; height: 40px; padding: 0 12px; border: 1px solid #C9CDD5; border-radius: 8px; font-size: 14px; background: #FFFFFF">
+    <button type="button" style="height: 40px; padding: 0 14px; border: 1px solid #C9CDD5; border-radius: 8px; background: #FFFFFF; font-size: 14px; font-weight: 600; color: #16181D">Refresh Shopify numbers</button>
+  </div>
+  <p style="margin: 8px 20px 0; font-size: 13px; color: #4A505C">Shopify on-hand as of 9:02 AM today. Counts are editable; changes are saved to this session only, never to Shopify.</p>
+
+  <div style="flex: 1; min-height: 0; margin: 12px 20px 0; background: #FFFFFF; border: 1px solid #E2E4E9; border-radius: 14px; overflow: auto">
+    <table style="width: 100%; border-collapse: collapse">
+      <thead>
+        <tr><th style="width: 52px"></th><th>Product</th><th>SKU</th><th>Barcode</th><th style="text-align: right">Counted</th><th style="text-align: right">On-hand</th><th style="text-align: right">Diff</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        <sc-for list="{{rows}}" as="r" hint-placeholder-count="10">
+          <tr style="background: {{r.rowBg}}">
+            <td><span aria-hidden="true" style="display: block; width: 36px; height: 36px; border-radius: 6px; background: #ECEEF2"></span></td>
+            <td><span style="display: block; font-weight: 600">{{r.product}}</span><span style="display: block; font-size: 13px; color: #4A505C">{{r.variant}}</span></td>
+            <td style="font-family: 'JetBrains Mono', monospace; font-size: 13px">{{r.sku}}</td>
+            <td style="font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #4A505C">{{r.barcode}}</td>
+            <td style="text-align: right"><input aria-label="Counted" value="{{r.counted}}" style="width: 56px; height: 32px; text-align: right; border: 1px solid #C9CDD5; border-radius: 6px; font-size: 14px; padding: 0 8px; background: #FFFFFF"></td>
+            <td style="text-align: right; color: #4A505C">{{r.onHand}}</td>
+            <td style="text-align: right; font-weight: 700; color: {{r.diffFg}}">{{r.diff}}</td>
+            <td><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: {{r.tagBg}}; color: {{r.tagFg}}">{{r.status}}</span></td>
+          </tr>
+        </sc-for>
+      </tbody>
+    </table>
+  </div>
+
+  <footer style="display: flex; align-items: center; gap: 24px; padding: 14px 20px; font-size: 13px; color: #4A505C">
+    <span><strong style="color: #16181D">1,284</strong> units counted</span>
+    <span><strong style="color: #16181D">1,331</strong> units on-hand in Shopify</span>
+    <span><strong style="color: #9A2A2A">−47</strong> net difference</span>
+    <span style="margin-left: auto">Export: Summary · Counts · Not counted · Unknown codes</span>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const over = { status: 'Over', tagBg: '#FDF0DC', tagFg: '#8A4B00', diffFg: '#8A4B00', rowBg: '#FFFBF3' };
+    const short = { status: 'Short', tagBg: '#FBE7E7', tagFg: '#9A2A2A', diffFg: '#9A2A2A', rowBg: '#FFF8F8' };
+    return {
+      rows: [
+        { ...short, product: '[Product title]', variant: 'Grey / Small', sku: 'TEE-GRY-S', barcode: '012345678912', counted: 4, onHand: 11, diff: '−7' },
+        { ...short, product: '[Product title]', variant: 'Black / One size', sku: 'CAP-BLK-OS', barcode: '012345678929', counted: 6, onHand: 10, diff: '−4' },
+        { ...over, product: '[Product title]', variant: 'Natural / Large', sku: 'TOTE-NAT-L', barcode: '012345678905', counted: 14, onHand: 12, diff: '+2' },
+        { ...short, product: '[Product title]', variant: '12 oz / White', sku: 'MUG-12-WHT', barcode: '012345678936', counted: 22, onHand: 24, diff: '−2' },
+        { ...over, product: '[Product title]', variant: 'Grey / Medium', sku: 'TEE-GRY-M', barcode: '012345678943', counted: 9, onHand: 8, diff: '+1' },
+        { ...short, product: '[Product title]', variant: 'Default', sku: 'STK-PACK-5', barcode: '012345678950', counted: 30, onHand: 36, diff: '−6' },
+        { ...over, product: '[Product title]', variant: 'Blue / Large', sku: 'TEE-BLU-L', barcode: '012345678967', counted: 7, onHand: 4, diff: '+3' },
+        { ...short, product: '[Product title]', variant: '16 oz / Black', sku: 'MUG-16-BLK', barcode: '012345678974', counted: 5, onHand: 6, diff: '−1' },
+        { ...short, product: '[Product title]', variant: 'Olive / XL', sku: 'HOOD-OLV-XL', barcode: '012345678981', counted: 1, onHand: 3, diff: '−2' },
+        { ...over, product: '[Product title]', variant: 'Default', sku: 'POST-A3', barcode: '012345678998', counted: 12, onHand: 10, diff: '+2' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>
