@@ -5,6 +5,8 @@ export type Route =
   | { name: 'sessions' }
   | { name: 'new-count' }
   | { name: 'scan'; sessionId: string }
+  | { name: 'review'; sessionId: string }
+  | { name: 'settings'; back: Route }
 
 export const route = ref<Route>({ name: 'sessions' })
 

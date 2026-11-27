@@ -12,13 +12,19 @@ export interface ScanBufferOptions {
 
 export class ScanBuffer {
   private chars: string[] = []
+  private firstAt = -Infinity
   private lastAt = -Infinity
+  /** First key to Enter of the last accepted scan, in ms. Shown by the scanner test pad. */
+  lastDurationMs: number | null = null
 
   constructor(public options: ScanBufferOptions) {}
 
   /** Record one printable character typed at time `at` (ms). */
   key(char: string, at: number): void {
-    if (at - this.lastAt > this.options.gapMs) this.chars = []
+    if (at - this.lastAt > this.options.gapMs) {
+      this.chars = []
+      this.firstAt = at
+    }
     this.chars.push(char)
     this.lastAt = at
   }
@@ -31,12 +37,16 @@ export class ScanBuffer {
   enter(at: number): string | null {
     const fast = at - this.lastAt <= this.options.gapMs
     const code = this.chars.join('').trim()
+    const duration = at - this.firstAt
     this.reset()
-    return fast && code.length >= this.options.minLength ? code : null
+    if (!fast || code.length < this.options.minLength) return null
+    this.lastDurationMs = duration
+    return code
   }
 
   reset(): void {
     this.chars = []
+    this.firstAt = -Infinity
     this.lastAt = -Infinity
   }
 }

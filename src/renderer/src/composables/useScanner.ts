@@ -8,7 +8,8 @@ export interface UseScannerOptions {
   minLength: number
   /** The visible manual-entry field. Typing there + Enter is a manual scan. */
   scanField: Ref<HTMLInputElement | null>
-  onScan: (code: string, source: ScanSource) => void
+  /** `durationMs` is first key to Enter, for scanner-sourced scans. */
+  onScan: (code: string, source: ScanSource, durationMs: number | null) => void
   /** Return true to stop recording scans, e.g. while a dialog is open. */
   paused?: () => boolean
   /** Called when a scan arrives while paused; its Enter has been swallowed. */
@@ -59,12 +60,12 @@ export function useScanner(options: UseScannerOptions) {
       if (code) {
         e.preventDefault()
         if (field && inScanField) field.value = ''
-        options.onScan(code, 'scanner')
+        options.onScan(code, 'scanner', buffer.lastDurationMs)
       } else if (field && inScanField && field.value.trim()) {
         e.preventDefault()
         const manual = field.value.trim()
         field.value = ''
-        options.onScan(manual, 'manual')
+        options.onScan(manual, 'manual', null)
       }
       return
     }

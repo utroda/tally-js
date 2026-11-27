@@ -81,9 +81,7 @@ function detail(s: SessionSummary): string {
         <span class="dot" />
         Shopify not connected yet
       </span>
-      <button type="button" class="btn btn-sm" disabled title="Settings arrive with the Shopify milestone">
-        Settings
-      </button>
+      <button type="button" class="btn btn-sm" @click="go({ name: 'settings', back: { name: 'sessions' } })">Settings</button>
     </header>
 
     <main>

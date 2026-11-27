@@ -53,6 +53,14 @@ describe('ScanBuffer', () => {
     expect(buf.enter(last + 5)).toBe('BBB')
   })
 
+  it('records how long the accepted scan took', () => {
+    const buf = new ScanBuffer(opts)
+    buf.key('z', 0) // stale key, dropped by the gap
+    const last = typeAt(buf, 'ABCDE', 1000, 10)
+    buf.enter(last + 10)
+    expect(buf.lastDurationMs).toBe(50)
+  })
+
   it('picks up new timing options', () => {
     const buf = new ScanBuffer(opts)
     buf.options = { gapMs: 200, minLength: 3 }
