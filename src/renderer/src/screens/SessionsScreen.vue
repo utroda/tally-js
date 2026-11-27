@@ -1,0 +1,233 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import type { SessionSummary } from '@shared/types'
+import { go } from '../router'
+import { fmtDate, fmtNumber, fmtTime } from '../format'
+
+const sessions = ref<SessionSummary[]>([])
+const loading = ref(true)
+const error = ref<string | null>(null)
+
+onMounted(async () => {
+  try {
+    sessions.value = await window.tally.sessions.list()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    loading.value = false
+  }
+})
+
+function detail(s: SessionSummary): string {
+  const parts = [`Started ${fmtDate(s.createdAt)}`]
+  if (s.snapshotAt) parts.push(`snapshot ${fmtTime(s.snapshotAt)}`)
+  if (s.lastScanAt) parts.push(`last scan ${fmtTime(s.lastScanAt)}`)
+  return parts.join(' · ')
+}
+</script>
+
+<template>
+  <div class="screen">
+    <header class="app-header">
+      <span class="brand">Tally</span>
+      <span class="status">
+        <span class="dot" />
+        Shopify not connected yet
+      </span>
+      <button type="button" class="btn btn-sm" disabled title="Settings arrive with the Shopify milestone">
+        Settings
+      </button>
+    </header>
+
+    <main>
+      <div class="intro">
+        <div>
+          <h1>Counts</h1>
+          <p>Each count is saved on this Mac. Open one to keep scanning or export it again.</p>
+        </div>
+        <button type="button" class="btn btn-primary btn-lg" @click="go({ name: 'new-count' })">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          New count
+        </button>
+      </div>
+
+      <p v-if="error" class="error" role="alert">Couldn't load counts: {{ error }}</p>
+
+      <section v-else-if="!loading && sessions.length === 0" class="card empty">
+        <h2>No counts yet</h2>
+        <p>Start a new count to begin scanning.</p>
+      </section>
+
+      <section v-else-if="sessions.length" class="card list">
+        <button
+          v-for="s in sessions"
+          :key="s.id"
+          type="button"
+          class="row"
+          @click="go({ name: 'scan', sessionId: s.id })"
+        >
+          <span class="row-main">
+            <span class="row-title">
+              <span class="name">{{ s.name }}</span>
+              <span v-if="s.closedAt" class="pill closed">Exported</span>
+              <span v-else class="pill open">In progress</span>
+            </span>
+            <span class="row-detail">{{ detail(s) }}</span>
+          </span>
+          <span class="stat">
+            <span class="stat-value">{{ fmtNumber(s.units) }}</span>
+            <span class="stat-label">units</span>
+          </span>
+          <span class="stat stat-wide">
+            <span class="stat-value">{{ fmtNumber(s.variants + s.unknown) }}</span>
+            <span class="stat-label">codes</span>
+          </span>
+          <span class="btn">Continue</span>
+        </button>
+      </section>
+
+      <p class="footnote">Counts never change anything in Shopify. Files live in ~/Library/Application Support/Tally.</p>
+    </main>
+  </div>
+</template>
+
+<style scoped>
+.screen {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.brand {
+  font-size: 15px;
+  font-weight: 700;
+}
+.status {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--faint);
+}
+main {
+  flex: 1;
+  min-height: 0;
+  width: min(960px, 100% - 40px);
+  margin: 0 auto;
+  padding: 48px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  overflow: auto;
+}
+.intro {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+}
+.intro .btn {
+  margin-left: auto;
+}
+h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+}
+.intro p {
+  margin: 6px 0 0;
+  font-size: 15px;
+  color: var(--muted);
+}
+.list {
+  overflow: hidden;
+}
+.row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 20px 24px;
+  border: 0;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.row:last-child {
+  border-bottom: 0;
+}
+.row:hover {
+  background: var(--surface-alt);
+}
+.row-main {
+  flex: 1;
+}
+.row-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.name {
+  font-size: 17px;
+  font-weight: 600;
+}
+.pill.open {
+  background: var(--info-bg);
+  color: var(--accent-hover);
+}
+.pill.closed {
+  background: var(--neutral-bg);
+  color: var(--muted);
+}
+.row-detail {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.stat {
+  text-align: right;
+}
+.stat-wide {
+  width: 90px;
+}
+.stat-value {
+  display: block;
+  font-size: 20px;
+  font-weight: 700;
+}
+.stat-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.empty {
+  padding: 40px 24px;
+  text-align: center;
+}
+.empty h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.empty p {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+.error {
+  margin: 0;
+  color: var(--short);
+}
+.footnote {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+</style>
