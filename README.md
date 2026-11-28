@@ -27,7 +27,10 @@ npm run dev        # launch the app with hot reload
 npm test           # unit tests (Vitest)
 npm run typecheck
 npm run build      # typecheck + production bundles in out/
+npm run dist:mac   # unsigned universal .dmg in dist/ (Apple Silicon + Intel)
 ```
+
+The app is unsigned for now, so the first launch on each Mac is blocked: open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
 Each count is a folder in `~/Library/Application Support/Tally/sessions/<id>/` with three lowdb JSON files: `session.json` (details and cached totals), `snapshot.json` (the Shopify catalog, written only on download, refresh or row sync) and `counts.json` (counts and the scan log, written on every scan). Counts saved in the older single-file format are converted on first launch, keeping the original as `legacy-v1.json`. For a scratch run that doesn't touch your real counts:
 
