@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readdir } from 'node:fs/promises'
+import { mkdir, readdir, rename, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Low } from 'lowdb'
 import { JSONFile } from 'lowdb/node'
 import { applyEvent, normalizeCode } from '@shared/counts'
 import { buildCodeIndex, lookupCode, summarize } from '@shared/status'
 import type {
+  Count,
   ScanEvent,
   ScanResult,
   Session,
@@ -20,21 +21,60 @@ export interface SnapshotInput {
   locationId: string | null
 }
 
-const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-
-/**
- * One lowdb JSON file per count session, so an old count can be reopened and a
- * corrupt file only affects that one count. All writes happen here, in the
- * main process.
+/*
+ * On-disk layout, one folder per count (docs/PLAN.md → Data model):
+ *
+ *   sessions/<id>/session.json   details + cached totals for the Sessions list (small)
+ *   sessions/<id>/snapshot.json  the Shopify catalog; written on download / refresh / row sync only
+ *   sessions/<id>/counts.json    counts + append-only scan log; written on every scan
+ *
+ * lowdb rewrites a whole file on each write, so keeping the ~22,000-variant
+ * catalog out of the per-scan file keeps scans cheap. A corrupt folder still
+ * only affects that one count.
  */
+interface MetaFile {
+  version: 2
+  session: Session
+  /** Totals for the Sessions list, valid while `key` (counts + snapshot file mtimes) is unchanged. */
+  summary: (Omit<SessionSummary, keyof Session> & { key: string }) | null
+}
+interface SnapshotFile {
+  variants: SnapshotVariant[]
+}
+interface CountsFile {
+  /** Bumped on every write (useful when debugging a count file). */
+  rev: number
+  counts: Record<string, Count>
+  events: ScanEvent[]
+}
+/** Single-file format used before the split. */
+interface LegacyFile {
+  version: 1
+  session: Session
+  snapshot: SnapshotVariant[]
+  counts: Record<string, Count>
+  events: ScanEvent[]
+}
+
+interface Loaded {
+  meta: Low<MetaFile>
+  snapshot: Low<SnapshotFile>
+  counts: Low<CountsFile>
+  index: Map<string, SnapshotVariant[]> | null
+}
+
+const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** Counts kept parsed in memory; each can hold a ~22,000-variant catalog. */
+const MAX_LOADED = 2
+
 export class SessionStore {
-  private open = new Map<string, Low<SessionFile>>()
-  /** Per-session SKU/barcode index, rebuilt when the snapshot changes. */
-  private indexes = new Map<string, Map<string, SnapshotVariant[]>>()
+  /** Most recently used last. */
+  private loaded = new Map<string, Loaded>()
+  private migrated = false
 
   /**
-   * @param trash Moves a file somewhere recoverable (the macOS Trash in the
-   *   app); injected so this class stays free of Electron imports.
+   * @param trash Moves a file or folder somewhere recoverable (the macOS
+   *   Trash in the app); injected so this class stays free of Electron imports.
    */
   constructor(
     private dir: string,
@@ -42,18 +82,13 @@ export class SessionStore {
   ) {}
 
   async list(): Promise<SessionSummary[]> {
-    await mkdir(this.dir, { recursive: true })
-    const ids = (await readdir(this.dir))
-      .filter((f) => f.endsWith('.json'))
-      .map((f) => f.slice(0, -'.json'.length))
-      .filter((id) => ID_PATTERN.test(id))
-
+    await this.migrateLegacy()
     const summaries: SessionSummary[] = []
-    for (const id of ids) {
+    for (const id of await this.ids()) {
       try {
-        summaries.push(summarize((await this.db(id)).data))
+        summaries.push(await this.summary(id))
       } catch (err) {
-        console.error(`Skipping unreadable session file ${id}.json`, err)
+        console.error(`Skipping unreadable count ${id}`, err)
       }
     }
     return summaries.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -68,21 +103,13 @@ export class SessionStore {
       locationId: snapshot?.locationId ?? null,
       snapshotAt: snapshot?.takenAt ?? null
     }
-    await mkdir(this.dir, { recursive: true })
-    const db = new Low<SessionFile>(new JSONFile(this.path(session.id)), {
-      version: 1,
-      session,
-      snapshot: snapshot?.variants ?? [],
-      counts: {},
-      events: []
-    })
-    await db.write()
-    this.open.set(session.id, db)
+    await this.writeNew(session, snapshot?.variants ?? [], {}, [])
     return session
   }
 
   async get(id: string): Promise<SessionFile> {
-    return (await this.db(id)).data
+    const s = await this.load(id)
+    return { session: s.meta.data.session, snapshot: s.snapshot.data.variants, counts: s.counts.data.counts }
   }
 
   /**
@@ -91,38 +118,42 @@ export class SessionStore {
    * code points at is recomputed.
    */
   async applySnapshot(id: string, snapshot: SnapshotInput): Promise<SessionFile> {
-    const db = await this.db(id)
-    db.data.snapshot = snapshot.variants
-    db.data.session.snapshotAt = snapshot.takenAt
-    db.data.session.locationId = snapshot.locationId
-    this.indexes.delete(id)
-    const index = this.index(id, db.data)
-    for (const count of Object.values(db.data.counts)) {
+    const s = await this.load(id)
+    s.snapshot.data = { variants: snapshot.variants }
+    await s.snapshot.write()
+    s.index = null
+    const index = this.index(s)
+    for (const count of Object.values(s.counts.data.counts)) {
       const matches = lookupCode(index, count.code)
       count.variantId = matches.length === 1 ? matches[0].variantId : null
     }
-    await db.write()
-    return db.data
+    s.counts.data.rev++
+    await s.counts.write()
+    s.meta.data.session.snapshotAt = snapshot.takenAt
+    s.meta.data.session.locationId = snapshot.locationId
+    await s.meta.write()
+    return this.get(id)
   }
 
   /** Replace one variant in the snapshot, e.g. after a single-row sync. */
   async updateVariant(id: string, variant: SnapshotVariant): Promise<SessionFile> {
-    const db = await this.db(id)
-    const i = db.data.snapshot.findIndex((v) => v.variantId === variant.variantId)
+    const s = await this.load(id)
+    const i = s.snapshot.data.variants.findIndex((v) => v.variantId === variant.variantId)
     if (i === -1) throw new Error('That variant is not in this count’s Shopify snapshot.')
-    db.data.snapshot[i] = variant
-    // SKU/barcode may have changed in Shopify too.
-    this.indexes.delete(id)
-    await db.write()
-    return db.data
+    s.snapshot.data.variants[i] = variant
+    await s.snapshot.write()
+    // SKU/barcode may have changed in Shopify too; totals need recomputing.
+    s.index = null
+    s.counts.data.rev++
+    await s.counts.write()
+    return this.get(id)
   }
 
-  /** Move a session's file to the Trash. It can be restored from there. */
+  /** Move a count's folder to the Trash. It can be restored from there. */
   async delete(id: string): Promise<void> {
-    if (!ID_PATTERN.test(id)) throw new Error(`Invalid session id: ${id}`)
-    this.open.delete(id)
-    this.indexes.delete(id)
-    await this.trash(this.path(id))
+    this.assertId(id)
+    this.loaded.delete(id)
+    await this.trash(this.folder(id))
   }
 
   /** Record one scan (+1) of `rawCode`. */
@@ -141,39 +172,149 @@ export class SessionStore {
   }
 
   private async record(id: string, event: ScanEvent): Promise<ScanResult> {
-    const db = await this.db(id)
-    const matches = lookupCode(this.index(id, db.data), event.code)
-    // Event and derived count are saved in the same write, so a crash loses at
-    // most the scan in flight.
-    db.data.events.push(event)
-    const count = applyEvent(db.data.counts, event, matches.length === 1 ? matches[0].variantId : null)
-    await db.write()
+    const s = await this.load(id)
+    const matches = lookupCode(this.index(s), event.code)
+    // Event and derived count are saved in the same (small) write, so a crash
+    // loses at most the scan in flight.
+    const data = s.counts.data
+    data.events.push(event)
+    const count = applyEvent(data.counts, event, matches.length === 1 ? matches[0].variantId : null)
+    data.rev++
+    await s.counts.write()
     return { count, matches }
   }
 
-  private index(id: string, data: SessionFile): Map<string, SnapshotVariant[]> {
-    let index = this.indexes.get(id)
-    if (!index) {
-      index = buildCodeIndex(data.snapshot)
-      this.indexes.set(id, index)
+  // --- Sessions list ---
+
+  /**
+   * Cached totals when still valid; otherwise recompute once and cache.
+   * Validity is checked with file mtimes, so an unchanged count costs two
+   * stat calls and one small read, not parsing its catalog and scan log.
+   */
+  private async summary(id: string): Promise<SessionSummary> {
+    const meta = await this.readMeta(id)
+    const key = await this.summaryKey(id)
+    const cached = meta.data.summary
+    if (cached && cached.key === key) {
+      const { key: _k, ...totals } = cached
+      return { ...meta.data.session, ...totals }
     }
-    return index
+    const fresh = summarize(await this.get(id))
+    const { units, codes, mismatched, lastScanAt } = fresh
+    const summary = { units, codes, mismatched, lastScanAt, key }
+    const target = this.loaded.get(id)?.meta ?? meta
+    target.data.summary = summary
+    await target.write()
+    return fresh
   }
 
-  private async db(id: string): Promise<Low<SessionFile>> {
+  private async summaryKey(id: string): Promise<string> {
+    const folder = this.folder(id)
+    const [c, sn] = await Promise.all([
+      stat(join(folder, 'counts.json')).catch(() => null),
+      stat(join(folder, 'snapshot.json')).catch(() => null)
+    ])
+    // Whole milliseconds: sub-ms precision isn't preserved by copies/restores.
+    const ms = (n: number | undefined) => Math.trunc(n ?? 0)
+    return `${ms(c?.mtimeMs)}:${c?.size ?? 0}:${ms(sn?.mtimeMs)}:${sn?.size ?? 0}`
+  }
+
+  private async readMeta(id: string): Promise<Low<MetaFile>> {
+    const l = this.loaded.get(id)
+    if (l) return l.meta
+    const meta = new Low<MetaFile>(new JSONFile(join(this.folder(id), 'session.json')), null as unknown as MetaFile)
+    await meta.read()
+    if (!meta.data?.session) throw new Error('session.json missing or unreadable')
+    return meta
+  }
+
+  // --- Loading ---
+
+  private async load(id: string): Promise<Loaded> {
+    this.assertId(id)
+    await this.migrateLegacy()
+    const hit = this.loaded.get(id)
+    if (hit) {
+      // Refresh LRU position.
+      this.loaded.delete(id)
+      this.loaded.set(id, hit)
+      return hit
+    }
+    const folder = this.folder(id)
+    const meta = new Low<MetaFile>(new JSONFile(join(folder, 'session.json')), null as unknown as MetaFile)
+    const snapshot = new Low<SnapshotFile>(new JSONFile(join(folder, 'snapshot.json')), { variants: [] })
+    const counts = new Low<CountsFile>(new JSONFile(join(folder, 'counts.json')), { rev: 0, counts: {}, events: [] })
+    await Promise.all([meta.read(), snapshot.read(), counts.read()])
+    if (!meta.data?.session) throw new Error(`Count ${id} not found or unreadable`)
+    const entry: Loaded = { meta, snapshot, counts, index: null }
+    this.loaded.set(id, entry)
+    while (this.loaded.size > MAX_LOADED) this.loaded.delete(this.loaded.keys().next().value!)
+    return entry
+  }
+
+  private index(s: Loaded): Map<string, SnapshotVariant[]> {
+    s.index ??= buildCodeIndex(s.snapshot.data.variants)
+    return s.index
+  }
+
+  private async writeNew(
+    session: Session,
+    variants: SnapshotVariant[],
+    counts: Record<string, Count>,
+    events: ScanEvent[]
+  ): Promise<void> {
+    const folder = this.folder(session.id)
+    await mkdir(folder, { recursive: true })
+    // Snapshot and counts first, session.json last: list() only sees a count
+    // once its session.json exists.
+    await new Low<SnapshotFile>(new JSONFile(join(folder, 'snapshot.json')), { variants }).write()
+    await new Low<CountsFile>(new JSONFile(join(folder, 'counts.json')), { rev: events.length, counts, events }).write()
+    await new Low<MetaFile>(new JSONFile(join(folder, 'session.json')), { version: 2, session, summary: null }).write()
+  }
+
+  /** Counts saved as one <id>.json file (before the split) move to the folder layout. */
+  private async migrateLegacy(): Promise<void> {
+    if (this.migrated) return
+    this.migrated = true
+    await mkdir(this.dir, { recursive: true })
+    for (const f of await readdir(this.dir)) {
+      const id = f.slice(0, -'.json'.length)
+      if (!f.endsWith('.json') || !ID_PATTERN.test(id)) continue
+      const legacyPath = join(this.dir, f)
+      try {
+        const legacy = new Low<LegacyFile>(new JSONFile(legacyPath), null as unknown as LegacyFile)
+        await legacy.read()
+        const d = legacy.data
+        if (!d?.session) throw new Error('not a Tally count')
+        await this.writeNew(d.session, d.snapshot ?? [], d.counts ?? {}, d.events ?? [])
+        // Keep the original next to the new files as a backup.
+        await rename(legacyPath, join(this.folder(id), 'legacy-v1.json'))
+        console.log(`Migrated count ${id} to the folder layout`)
+      } catch (err) {
+        console.error(`Couldn't migrate ${f}; left as is`, err)
+      }
+    }
+  }
+
+  private async ids(): Promise<string[]> {
+    const ids: string[] = []
+    for (const name of await readdir(this.dir)) {
+      if (!ID_PATTERN.test(name)) continue
+      try {
+        if ((await stat(join(this.dir, name, 'session.json'))).isFile()) ids.push(name)
+      } catch {
+        // Folder without session.json (e.g. half-written); skip.
+      }
+    }
+    return ids
+  }
+
+  private assertId(id: string): void {
     if (!ID_PATTERN.test(id)) throw new Error(`Invalid session id: ${id}`)
-    let db = this.open.get(id)
-    if (!db) {
-      db = new Low<SessionFile>(new JSONFile(this.path(id)), null as unknown as SessionFile)
-      await db.read()
-      if (!db.data?.session) throw new Error(`Session ${id} not found or unreadable`)
-      this.open.set(id, db)
-    }
-    return db
   }
 
-  private path(id: string): string {
-    return join(this.dir, `${id}.json`)
+  private folder(id: string): string {
+    return join(this.dir, id)
   }
 }
 

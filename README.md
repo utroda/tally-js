@@ -29,7 +29,7 @@ npm run typecheck
 npm run build      # typecheck + production bundles in out/
 ```
 
-Counts are saved one JSON file per count in `~/Library/Application Support/Tally/sessions/`. For a scratch run that doesn't touch your real counts:
+Each count is a folder in `~/Library/Application Support/Tally/sessions/<id>/` with three lowdb JSON files: `session.json` (details and cached totals), `snapshot.json` (the Shopify catalog, written only on download, refresh or row sync) and `counts.json` (counts and the scan log, written on every scan). Counts saved in the older single-file format are converted on first launch, keeping the original as `legacy-v1.json`. For a scratch run that doesn't touch your real counts:
 
 ```sh
 TALLY_USER_DATA=/tmp/tally-dev npm run dev

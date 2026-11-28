@@ -42,13 +42,15 @@ export type ScanEvent =
   | { kind: 'add'; code: string; at: string; delta: number }
   | { kind: 'set'; code: string; at: string; value: number }
 
-/** Shape of one session file under ~/Library/Application Support/Tally/sessions/. */
+/**
+ * A count as the screens see it: details, Shopify snapshot and counts. On disk
+ * these live in separate files (see main/sessions.ts); the scan log stays in
+ * the main process.
+ */
 export interface SessionFile {
-  version: 1
   session: Session
   snapshot: SnapshotVariant[]
   counts: Record<string, Count>
-  events: ScanEvent[]
 }
 
 /** What the Sessions screen lists, without loading every event. */

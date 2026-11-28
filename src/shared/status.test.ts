@@ -21,10 +21,8 @@ const c = (code: string, count: number): Count => ({
 
 function file(snapshot: SnapshotVariant[], counts: Count[]): SessionFile {
   return {
-    version: 1,
     session: { id: 'x', name: 'n', createdAt: 't', closedAt: null, locationId: null, snapshotAt: 't' },
     snapshot,
-    events: [],
     counts: Object.fromEntries(counts.map((x) => [x.code, x]))
   }
 }
