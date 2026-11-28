@@ -21,7 +21,10 @@ export class CredentialStore {
     if (this.cache !== undefined) return this.cache
     try {
       const blob = await readFile(this.file)
-      this.cache = JSON.parse(safeStorage.decryptString(blob)) as Credentials
+      const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(blob)
+      this.cache = JSON.parse(result) as Credentials
+      // The Keychain key was rotated or upgraded: save under the new one.
+      if (shouldReEncrypt) await this.write(this.cache)
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
         console.error('Could not read saved Shopify credentials', err)
@@ -32,12 +35,16 @@ export class CredentialStore {
   }
 
   async set(creds: Credentials): Promise<void> {
-    if (!safeStorage.isEncryptionAvailable()) {
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) {
       throw new Error('Keychain encryption is not available, so credentials cannot be saved safely.')
     }
-    await mkdir(dirname(this.file), { recursive: true })
-    await writeFile(this.file, safeStorage.encryptString(JSON.stringify(creds)), { mode: 0o600 })
+    await this.write(creds)
     this.cache = creds
+  }
+
+  private async write(creds: Credentials): Promise<void> {
+    await mkdir(dirname(this.file), { recursive: true })
+    await writeFile(this.file, await safeStorage.encryptStringAsync(JSON.stringify(creds)), { mode: 0o600 })
   }
 
   async clear(): Promise<void> {
