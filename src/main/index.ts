@@ -76,7 +76,11 @@ function startDownload(sender: WebContents): string {
   }
   const takenAt = new Date().toISOString()
   shopify
-    .downloadSnapshot(locationId, (done, total) => send('shopify:progress', { downloadId, done, total }), controller.signal)
+    .downloadSnapshot(
+      locationId,
+      (done, total, phase) => send('shopify:progress', { downloadId, done, total, phase }),
+      controller.signal
+    )
     .then((variants) => {
       entry.result = { variants, takenAt, locationId }
       send('shopify:done', { downloadId, ok: true, variants: variants.length } satisfies DownloadResult)

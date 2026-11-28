@@ -1,4 +1,4 @@
-import type { ShopifyTestResult, SnapshotVariant } from '@shared/types'
+import type { DownloadPhase, ShopifyTestResult, SnapshotVariant } from '@shared/types'
 
 /** Pinned Admin API version (docs/PLAN.md → Shopify integration). */
 export const API_VERSION = '2026-10'
@@ -26,6 +26,13 @@ export function normalizeDomain(input: string): string {
 }
 
 export class ShopifyError extends Error {}
+
+/** Shopify rejected a bulk export request itself (as opposed to a network problem or cancel). */
+class BulkUnavailableError extends ShopifyError {}
+
+export type ProgressFn = (done: number, total: number, phase: DownloadPhase) => void
+
+const LOCATION_GID = /^gid:\/\/shopify\/Location\/\d+$/
 
 /**
  * Turn a failed token response into a message that says what Shopify actually
@@ -266,23 +273,129 @@ export class ShopifyClient {
   }
 
   /**
-   * Page through every variant with SKU, barcode, titles, a ~160 px image and
-   * on-hand at `locationId`. Page size starts at 100 (a 250 page with this
-   * nesting can exceed Shopify's 1,000-point query cap) and halves on
-   * MAX_COST_EXCEEDED.
+   * Download every variant (SKU, barcode, titles, ~160 px image, on-hand at
+   * `locationId`). Uses a bulk export: one request, no paging or rate limits,
+   * and no 25,000-item pagination cap. If Shopify rejects the bulk request
+   * itself, falls back to paging.
    */
-  async downloadSnapshot(
-    locationId: string,
-    onProgress: (done: number, total: number) => void,
-    signal: AbortSignal
-  ): Promise<SnapshotVariant[]> {
-    const countData = await this.graphql<{ productVariantsCount: { count: number } | null }>(
+  async downloadSnapshot(locationId: string, onProgress: ProgressFn, signal: AbortSignal): Promise<SnapshotVariant[]> {
+    if (!LOCATION_GID.test(locationId)) throw new ShopifyError('Saved Shopify location ID looks wrong. Choose it again in Settings.')
+    const total = await this.variantCount(signal)
+    try {
+      return await this.downloadBulk(locationId, total, onProgress, signal)
+    } catch (err) {
+      if (!(err instanceof BulkUnavailableError) || signal.aborted) throw err
+      console.warn(`Bulk export unavailable, falling back to paging: ${err.message}`)
+      return this.downloadPaged(locationId, total, onProgress, signal)
+    }
+  }
+
+  private async variantCount(signal: AbortSignal): Promise<number> {
+    const data = await this.graphql<{ productVariantsCount: { count: number } | null }>(
       `query TallyCount { productVariantsCount(limit: null) { count } }`,
       {},
       signal
     )
-    let total = countData.productVariantsCount?.count ?? 0
-    onProgress(0, total)
+    return data.productVariantsCount?.count ?? 0
+  }
+
+  private async downloadBulk(
+    locationId: string,
+    total: number,
+    onProgress: ProgressFn,
+    signal: AbortSignal
+  ): Promise<SnapshotVariant[]> {
+    onProgress(0, total, 'exporting')
+    // The bulk query is a plain string (no variables inside it), so the
+    // location ID is inlined; it was validated against LOCATION_GID above.
+    const inner = `{ productVariants { edges { node {${VARIANT_FIELDS.replace('$locationId', JSON.stringify(locationId))} } } } }`
+
+    let start: BulkRunResponse
+    try {
+      start = await this.graphql<BulkRunResponse>(BULK_RUN_MUTATION, { query: inner, groupObjects: false }, signal)
+    } catch (err) {
+      // GraphQL-level rejection of the bulk mutation (not network/abort).
+      if (err instanceof ShopifyError && !signal.aborted && err.message.startsWith('Shopify: ')) {
+        throw new BulkUnavailableError(err.message)
+      }
+      throw err
+    }
+    const op = start.bulkOperationRunQuery
+    if (op.userErrors.length || !op.bulkOperation) {
+      throw new BulkUnavailableError(op.userErrors.map((e) => e.message).join('; ') || 'Bulk export was not started.')
+    }
+    const id = op.bulkOperation.id
+
+    // Stop the export on Shopify's side if the user cancels.
+    const cancel = () => {
+      void this.graphql(BULK_CANCEL_MUTATION, { id }).catch(() => undefined)
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+
+    try {
+      const started = Date.now()
+      for (;;) {
+        // Small catalogs finish in seconds; back off for long exports.
+        await sleep(Date.now() - started < 30_000 ? 1500 : 5000, signal)
+        const { bulkOperation: b } = await this.graphql<BulkStatusResponse>(BULK_STATUS_QUERY, { id }, signal)
+        if (!b) throw new ShopifyError('Shopify lost track of the bulk export.')
+        const done = Number(b.rootObjectCount ?? 0)
+        onProgress(Math.min(done, total || done), Math.max(total, done), 'exporting')
+
+        if (b.status === 'COMPLETED') {
+          if (!b.url) return [] // No variants at all.
+          onProgress(Math.max(total, done), Math.max(total, done), 'fetching')
+          return this.readBulkFile(b.url, signal)
+        }
+        if (b.status === 'FAILED' || b.status === 'CANCELED' || b.status === 'EXPIRED') {
+          if (b.errorCode === 'ACCESS_DENIED') {
+            throw new ShopifyError(`Shopify denied the export. The app needs ${REQUIRED_SCOPES.join(', ')}.`)
+          }
+          throw new ShopifyError(
+            `Shopify's export ${b.status.toLowerCase()}${b.errorCode ? ` (${b.errorCode})` : ''}. Try again.`
+          )
+        }
+      }
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+
+  /** The export is JSONL: one variant per line (no nested connections, so no __parentId lines). */
+  private async readBulkFile(url: string, signal: AbortSignal): Promise<SnapshotVariant[]> {
+    // Signed URL from Shopify; no access token is sent with it.
+    let res: Response
+    try {
+      res = await fetch(url, { signal })
+    } catch (err) {
+      if (signal.aborted) throw err
+      throw new ShopifyError("Couldn't download Shopify's export file.")
+    }
+    if (!res.ok) throw new ShopifyError(`Couldn't download Shopify's export file (HTTP ${res.status}).`)
+    const text = await res.text()
+    const variants: SnapshotVariant[] = []
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue
+      const node = JSON.parse(line) as VariantNode & { __parentId?: string }
+      if (node.__parentId || !node.id?.includes('/ProductVariant/')) continue
+      variants.push(toSnapshotVariant(node))
+    }
+    return variants
+  }
+
+  /**
+   * Fallback: page through variants. Page size starts at 100 (a 250 page with
+   * this nesting can exceed Shopify's 1,000-point query cap) and halves on
+   * MAX_COST_EXCEEDED.
+   */
+  private async downloadPaged(
+    locationId: string,
+    knownTotal: number,
+    onProgress: ProgressFn,
+    signal: AbortSignal
+  ): Promise<SnapshotVariant[]> {
+    let total = knownTotal
+    onProgress(0, total, 'paging')
 
     const variants: SnapshotVariant[] = []
     let after: string | null = null
@@ -305,12 +418,12 @@ export class ShopifyClient {
 
       for (const n of page.productVariants.nodes) variants.push(toSnapshotVariant(n))
       if (variants.length > total) total = variants.length
-      onProgress(variants.length, total)
+      onProgress(variants.length, total, 'paging')
 
       if (!page.productVariants.pageInfo.hasNextPage) break
       after = page.productVariants.pageInfo.endCursor
     }
-    onProgress(variants.length, variants.length)
+    onProgress(variants.length, variants.length, 'paging')
     return variants
   }
 
@@ -370,6 +483,38 @@ const VARIANT_FIELDS = `
       quantities(names: ["on_hand"]) { name quantity }
     }
   }`
+
+interface BulkRunResponse {
+  bulkOperationRunQuery: {
+    bulkOperation: { id: string; status: string } | null
+    userErrors: { field: string[] | null; message: string }[]
+  }
+}
+
+interface BulkStatusResponse {
+  bulkOperation: {
+    id: string
+    status: 'CREATED' | 'RUNNING' | 'COMPLETED' | 'CANCELING' | 'CANCELED' | 'FAILED' | 'EXPIRED'
+    errorCode: string | null
+    rootObjectCount: string | number | null
+    url: string | null
+  } | null
+}
+
+const BULK_RUN_MUTATION = `mutation TallyBulkRun($query: String!, $groupObjects: Boolean!) {
+  bulkOperationRunQuery(query: $query, groupObjects: $groupObjects) {
+    bulkOperation { id status }
+    userErrors { field message }
+  }
+}`
+
+const BULK_STATUS_QUERY = `query TallyBulkStatus($id: ID!) {
+  bulkOperation(id: $id) { id status errorCode rootObjectCount url }
+}`
+
+const BULK_CANCEL_MUTATION = `mutation TallyBulkCancel($id: ID!) {
+  bulkOperationCancel(id: $id) { bulkOperation { id status } userErrors { field message } }
+}`
 
 const VARIANTS_QUERY = `query TallyVariants($first: Int!, $after: String, $locationId: ID!) {
   productVariants(first: $first, after: $after, sortKey: ID) {

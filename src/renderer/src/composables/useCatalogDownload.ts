@@ -1,5 +1,5 @@
 import { onBeforeUnmount, ref } from 'vue'
-import type { DownloadResult } from '@shared/types'
+import type { DownloadPhase, DownloadResult } from '@shared/types'
 import { errorMessage } from '../errors'
 
 /**
@@ -11,6 +11,7 @@ export function useCatalogDownload() {
   const state = ref<'idle' | 'running' | 'done' | 'error'>('idle')
   const done = ref(0)
   const total = ref(0)
+  const phase = ref<DownloadPhase>('exporting')
   const error = ref<string | null>(null)
   const downloadId = ref<string | null>(null)
   // A fast failure can arrive before startDownload() resolves with the id.
@@ -31,6 +32,7 @@ export function useCatalogDownload() {
     if (p.downloadId !== downloadId.value) return
     done.value = p.done
     total.value = p.total
+    phase.value = p.phase
   })
   const offDone = window.tally.shopify.onDone((r) => {
     if (r.downloadId === downloadId.value) apply(r)
@@ -41,6 +43,7 @@ export function useCatalogDownload() {
     state.value = 'running'
     done.value = 0
     total.value = 0
+    phase.value = 'exporting'
     error.value = null
     try {
       const id = await window.tally.shopify.startDownload()
@@ -67,5 +70,5 @@ export function useCatalogDownload() {
     offDone()
   })
 
-  return { state, done, total, error, downloadId, start, cancel }
+  return { state, done, total, phase, error, downloadId, start, cancel }
 }

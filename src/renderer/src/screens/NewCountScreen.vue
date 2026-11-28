@@ -131,8 +131,13 @@ function openSettings(): void {
                 <svg v-else class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
                 <span v-if="download.state.value === 'error'">Download failed: {{ download.error.value }}</span>
                 <span v-else-if="download.state.value === 'done'">Downloaded products and on-hand</span>
-                <span v-else>Downloading products and on-hand</span>
-                <span class="progress-count">{{ fmtNumber(download.done.value) }} of {{ fmtNumber(download.total.value) }}</span>
+                <span v-else-if="download.phase.value === 'fetching'">Downloading the export file…</span>
+                <span v-else-if="download.phase.value === 'paging'">Downloading products page by page (slower)</span>
+                <span v-else>Shopify is exporting products and on-hand</span>
+                <span class="progress-count">
+                  <template v-if="download.total.value">{{ fmtNumber(download.done.value) }} of {{ fmtNumber(download.total.value) }}</template>
+                  <template v-else-if="download.state.value === 'running'">Starting…</template>
+                </span>
               </div>
               <div
                 v-if="download.state.value === 'running'"

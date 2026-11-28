@@ -112,10 +112,19 @@ export interface ShopifyTestResult {
   variantCount: number
 }
 
+export type DownloadPhase =
+  /** Shopify is building the bulk export; `done` counts variants processed. */
+  | 'exporting'
+  /** Fetching and reading the finished export file. */
+  | 'fetching'
+  /** Page-by-page fallback when a bulk export can't be used. */
+  | 'paging'
+
 export interface DownloadProgress {
   downloadId: string
   done: number
   total: number
+  phase: DownloadPhase
 }
 
 export type DownloadResult =
