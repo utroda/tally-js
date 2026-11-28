@@ -136,3 +136,20 @@ describe('SessionStore', () => {
     expect((await store.scan(id, 'A')).count.count).toBe(4)
   })
 })
+
+describe('baseline', () => {
+  it('keeps the starting on-hand and cost through row sync and refresh', async () => {
+    const s = await store.create('Shelf A', snap([{ ...v('1', 'A', 5), unitCost: 2, price: 5 }]))
+    await store.updateVariant(s.id, { ...v('1', 'A', 3), unitCost: 9, price: 9, syncedAt: 'now' })
+    await store.applySnapshot(s.id, snap([{ ...v('1', 'A', 3), unitCost: 9, price: 9 }]))
+    const variant = (await store.get(s.id)).snapshot[0]
+    expect(variant.onHand).toBe(3)
+    expect(variant.baseline).toMatchObject({ onHand: 5, unitCost: 2, price: 5 })
+  })
+
+  it('fills in a cost the first download did not have', async () => {
+    const s = await store.create('Shelf A', snap([v('1', 'A', 5)])) // no unitCost key
+    await store.applySnapshot(s.id, snap([{ ...v('1', 'A', 4), unitCost: 2, price: null }]))
+    expect((await store.get(s.id)).snapshot[0].baseline).toMatchObject({ onHand: 5, unitCost: 2, price: null })
+  })
+})

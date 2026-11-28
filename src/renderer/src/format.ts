@@ -19,3 +19,21 @@ export function fmtDiff(n: number): string {
   if (n < 0) return `−${number.format(-n)}`
   return '0'
 }
+
+const moneyFormats = new Map<string, Intl.NumberFormat>()
+/** "$1,234.56"; `signed` adds + / − (true minus) like fmtDiff. */
+export function fmtMoney(n: number, currency: string | null | undefined, signed = false): string {
+  const code = currency || 'USD'
+  let f = moneyFormats.get(code)
+  if (!f) {
+    try {
+      f = new Intl.NumberFormat('en-US', { style: 'currency', currency: code })
+    } catch {
+      f = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+    }
+    moneyFormats.set(code, f)
+  }
+  const s = f.format(Math.abs(n))
+  if (!signed || n === 0) return n < 0 ? `−${s}` : s
+  return n > 0 ? `+${s}` : `−${s}`
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildCodeIndex, buildReviewRows, lookupCode, summarize } from './status'
+import { buildCodeIndex, buildReviewRows, lookupCode, shrinkage, summarize } from './status'
 import type { Count, SessionFile, SnapshotVariant } from './types'
 
 const v = (id: string, sku: string | null, barcode: string | null, onHand: number): SnapshotVariant => ({
@@ -89,5 +89,53 @@ describe('summarize', () => {
     const f = file([], [c('A', 1)])
     f.session.snapshotAt = null
     expect(summarize(f).mismatched).toBeNull()
+  })
+})
+
+describe('shrinkage', () => {
+  const sv = (id: string, sku: string, onHand: number, unitCost: number | null | undefined, price: number | null | undefined, baseline?: SnapshotVariant['baseline']): SnapshotVariant => ({
+    variantId: `gid://shopify/ProductVariant/${id}`,
+    sku,
+    barcode: null,
+    productTitle: sku,
+    variantTitle: 'Default Title',
+    imageUrl: null,
+    onHand,
+    unitCost,
+    price,
+    baseline
+  })
+  const c = (code: string, count: number): Count => ({ code, variantId: null, count, firstScannedAt: 't', lastScannedAt: 't' })
+  const fileOf = (snapshot: SnapshotVariant[], counts: Count[]): SessionFile => ({
+    session: { id: 'x', name: 'x', createdAt: 't', closedAt: null, locationId: null, snapshotAt: 't' },
+    snapshot,
+    counts: Object.fromEntries(counts.map((x) => [x.code, x]))
+  })
+
+  it('values short and not-counted units as lost, over as found', () => {
+    const r = shrinkage(
+      fileOf([sv('1', 'A', 5, 2, 5), sv('2', 'B', 3, 10, 25), sv('3', 'C', 1, 4, 9), sv('4', 'D', 0, 1, 1)], [c('A', 3), c('C', 2)])
+    )
+    expect(r.lost).toEqual({ variants: 2, units: 5, cost: 34, retail: 85 }) // A −2, B −3 (not counted)
+    expect(r.found).toEqual({ variants: 1, units: 1, cost: 4, retail: 9 })
+    expect(r.net).toEqual({ cost: -30, retail: -76 })
+  })
+
+  it('stays fixed after a row is synced to match the count', () => {
+    const synced = sv('1', 'A', 3, 2, 5, { onHand: 5, unitCost: 2, price: 5, at: 't' })
+    expect(shrinkage(fileOf([synced], [c('A', 3)])).lost.cost).toBe(4)
+  })
+
+  it('leaves out missing costs and flags pre-cost snapshots', () => {
+    const r = shrinkage(fileOf([sv('1', 'A', 2, null, 5), sv('2', 'B', 2, undefined, undefined)], []))
+    expect(r.noCost).toBe(2)
+    expect(r.lost.cost).toBe(0)
+    expect(r.lost.retail).toBe(10)
+    expect(r.costsMissing).toBe(true)
+  })
+
+  it('skips variants behind a duplicate code', () => {
+    const r = shrinkage(fileOf([sv('1', 'X', 2, 1, 1), sv('2', 'X', 2, 1, 1)], [c('X', 1)]))
+    expect(r.lost.units).toBe(0)
   })
 })

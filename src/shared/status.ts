@@ -73,33 +73,47 @@ export function variantStatus(counted: number, onHand: number, scanned: boolean)
   return 'short'
 }
 
-export function buildReviewRows(file: SessionFile): ReviewRow[] {
-  const index = buildCodeIndex(file.snapshot)
-  const byVariant = new Map<string, { variant: SnapshotVariant; counts: Count[] }>()
+interface Grouped {
+  byVariant: Map<string, { variant: SnapshotVariant; counts: Count[] }>
   /** Variants behind a scanned duplicate code: scanned, but we can't say which. */
-  const ambiguous = new Set<string>()
-  const rows: ReviewRow[] = []
+  ambiguous: Set<string>
+  /** Codes matching zero or several variants. */
+  unmatched: { count: Count; matches: SnapshotVariant[] }[]
+}
 
+function groupCounts(file: SessionFile): Grouped {
+  const index = buildCodeIndex(file.snapshot)
+  const g: Grouped = { byVariant: new Map(), ambiguous: new Set(), unmatched: [] }
   for (const count of Object.values(file.counts)) {
     const matches = lookupCode(index, count.code)
     if (matches.length === 1) {
       const v = matches[0]
-      const entry = byVariant.get(v.variantId) ?? { variant: v, counts: [] }
+      const entry = g.byVariant.get(v.variantId) ?? { variant: v, counts: [] }
       entry.counts.push(count)
-      byVariant.set(v.variantId, entry)
+      g.byVariant.set(v.variantId, entry)
     } else {
-      for (const m of matches) ambiguous.add(m.variantId)
-      rows.push({
-        key: `code:${count.code}`,
-        variant: null,
-        duplicates: matches,
-        codes: [count.code],
-        counted: count.count,
-        onHand: null,
-        diff: null,
-        status: matches.length === 0 ? 'unknown' : 'duplicate'
-      })
+      for (const m of matches) g.ambiguous.add(m.variantId)
+      g.unmatched.push({ count, matches })
     }
+  }
+  return g
+}
+
+export function buildReviewRows(file: SessionFile): ReviewRow[] {
+  const { byVariant, ambiguous, unmatched } = groupCounts(file)
+  const rows: ReviewRow[] = []
+
+  for (const { count, matches } of unmatched) {
+    rows.push({
+      key: `code:${count.code}`,
+      variant: null,
+      duplicates: matches,
+      codes: [count.code],
+      counted: count.count,
+      onHand: null,
+      diff: null,
+      status: matches.length === 0 ? 'unknown' : 'duplicate'
+    })
   }
 
   for (const { variant, counts } of byVariant.values()) {
@@ -154,3 +168,73 @@ export function summarize(file: SessionFile): SessionSummary {
   }
   return { ...file.session, units, codes, mismatched, lastScanAt }
 }
+
+/** One variant's contribution to the lost/found value. */
+export interface ValueLine {
+  /** counted − on-hand at count start; negative is lost. */
+  diff: number
+  unitCost: number | null
+  price: number | null
+}
+
+export interface Shrinkage {
+  lost: { variants: number; units: number; cost: number; retail: number }
+  found: { variants: number; units: number; cost: number; retail: number }
+  /** found − lost, at cost and at retail. */
+  net: { cost: number; retail: number }
+  /** Variants with a difference but no cost in Shopify (left out of the cost totals). */
+  noCost: number
+  /** Variants with a difference but no price in Shopify (left out of the retail totals). */
+  noPrice: number
+  /** True when the snapshot predates cost downloads: refresh to fill them in. */
+  costsMissing: boolean
+  byVariant: Map<string, ValueLine>
+}
+
+/**
+ * Value of lost and found inventory, measured against the on-hand and cost
+ * this count started with (SnapshotVariant.baseline), so it stays fixed when
+ * rows are synced after fixing on-hand in Shopify. Variants behind duplicate
+ * codes are left out: we can't tell which one was counted.
+ */
+export function shrinkage(file: SessionFile): Shrinkage {
+  const { byVariant, ambiguous } = groupCounts(file)
+  const out: Shrinkage = {
+    lost: { variants: 0, units: 0, cost: 0, retail: 0 },
+    found: { variants: 0, units: 0, cost: 0, retail: 0 },
+    net: { cost: 0, retail: 0 },
+    noCost: 0,
+    noPrice: 0,
+    costsMissing: false,
+    byVariant: new Map()
+  }
+  for (const v of file.snapshot) {
+    if (ambiguous.has(v.variantId)) continue
+    const base = v.baseline ?? { onHand: v.onHand, unitCost: v.unitCost, price: v.price }
+    const entry = byVariant.get(v.variantId)
+    const counted = entry ? entry.counts.reduce((sum, c) => sum + c.count, 0) : 0
+    // Unscanned with nothing on hand isn't a finding (same rule as "Not counted").
+    const diff = entry || base.onHand > 0 ? counted - base.onHand : 0
+    if (diff === 0) continue
+    const unitCost = base.unitCost ?? null
+    const price = base.price ?? null
+    if (base.unitCost === undefined) out.costsMissing = true
+    out.byVariant.set(v.variantId, { diff, unitCost, price })
+    const side = diff < 0 ? out.lost : out.found
+    const units = Math.abs(diff)
+    side.variants++
+    side.units += units
+    if (unitCost === null) out.noCost++
+    else side.cost += units * unitCost
+    if (price === null) out.noPrice++
+    else side.retail += units * price
+  }
+  out.lost.cost = cents(out.lost.cost)
+  out.lost.retail = cents(out.lost.retail)
+  out.found.cost = cents(out.found.cost)
+  out.found.retail = cents(out.found.retail)
+  out.net = { cost: cents(out.found.cost - out.lost.cost), retail: cents(out.found.retail - out.lost.retail) }
+  return out
+}
+
+const cents = (n: number) => Math.round(n * 100) / 100

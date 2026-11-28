@@ -8,6 +8,8 @@ export interface Session {
   locationId: string | null
   /** When the Shopify catalog snapshot was taken; null until Milestone 3. */
   snapshotAt: string | null
+  /** Store currency (ISO code, e.g. "USD"); missing on counts started before costs were downloaded. */
+  currency?: string | null
 }
 
 /** One Shopify variant, copied at count start or on refresh. */
@@ -21,8 +23,25 @@ export interface SnapshotVariant {
   variantTitle: string
   imageUrl: string | null
   onHand: number
+  /** Inventory item cost per unit. null: no cost set in Shopify; undefined: downloaded before costs were. */
+  unitCost?: number | null
+  /** Selling price per unit (same convention as unitCost). */
+  price?: number | null
+  /**
+   * Numbers from when this count first saw the variant. Row sync and refresh
+   * keep it, so the lost-inventory value doesn't change after fixing on-hand
+   * in Shopify.
+   */
+  baseline?: Baseline
   /** Set when this one variant was re-synced after the snapshot was taken. */
   syncedAt?: string
+}
+
+export interface Baseline {
+  onHand: number
+  unitCost?: number | null
+  price?: number | null
+  at: string
 }
 
 /** Running total for one scanned code. Derived from scan events. */

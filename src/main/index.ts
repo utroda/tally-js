@@ -81,8 +81,8 @@ function startDownload(sender: WebContents): string {
       (done, total, phase) => send('shopify:progress', { downloadId, done, total, phase }),
       controller.signal
     )
-    .then((variants) => {
-      entry.result = { variants, takenAt, locationId }
+    .then(({ variants, currency }) => {
+      entry.result = { variants, takenAt, locationId, currency }
       send('shopify:done', { downloadId, ok: true, variants: variants.length } satisfies DownloadResult)
     })
     .catch((err: unknown) => {

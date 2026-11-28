@@ -19,6 +19,7 @@ export interface SnapshotInput {
   variants: SnapshotVariant[]
   takenAt: string
   locationId: string | null
+  currency?: string | null
 }
 
 /*
@@ -101,9 +102,11 @@ export class SessionStore {
       createdAt: new Date().toISOString(),
       closedAt: null,
       locationId: snapshot?.locationId ?? null,
-      snapshotAt: snapshot?.takenAt ?? null
+      snapshotAt: snapshot?.takenAt ?? null,
+      currency: snapshot?.currency ?? null
     }
-    await this.writeNew(session, snapshot?.variants ?? [], {}, [])
+    const variants = (snapshot?.variants ?? []).map((v) => withBaseline(v, undefined, session.createdAt))
+    await this.writeNew(session, variants, {}, [])
     return session
   }
 
@@ -119,7 +122,8 @@ export class SessionStore {
    */
   async applySnapshot(id: string, snapshot: SnapshotInput): Promise<SessionFile> {
     const s = await this.load(id)
-    s.snapshot.data = { variants: snapshot.variants }
+    const prev = new Map(s.snapshot.data.variants.map((v) => [v.variantId, v]))
+    s.snapshot.data = { variants: snapshot.variants.map((v) => withBaseline(v, prev.get(v.variantId), snapshot.takenAt)) }
     await s.snapshot.write()
     s.index = null
     const index = this.index(s)
@@ -131,6 +135,7 @@ export class SessionStore {
     await s.counts.write()
     s.meta.data.session.snapshotAt = snapshot.takenAt
     s.meta.data.session.locationId = snapshot.locationId
+    if (snapshot.currency) s.meta.data.session.currency ??= snapshot.currency
     await s.meta.write()
     return this.get(id)
   }
@@ -140,7 +145,7 @@ export class SessionStore {
     const s = await this.load(id)
     const i = s.snapshot.data.variants.findIndex((v) => v.variantId === variant.variantId)
     if (i === -1) throw new Error('That variant is not in this count’s Shopify snapshot.')
-    s.snapshot.data.variants[i] = variant
+    s.snapshot.data.variants[i] = withBaseline(variant, s.snapshot.data.variants[i], variant.syncedAt ?? new Date().toISOString())
     await s.snapshot.write()
     // SKU/barcode may have changed in Shopify too; totals need recomputing.
     s.index = null
@@ -316,6 +321,23 @@ export class SessionStore {
   private folder(id: string): string {
     return join(this.dir, id)
   }
+}
+
+/**
+ * Keep the numbers this count started with (see SnapshotVariant.baseline), so
+ * syncing a row after fixing on-hand in Shopify doesn't erase its loss. The
+ * only thing filled in later is a cost/price the earlier download didn't have.
+ */
+export function withBaseline(next: SnapshotVariant, prev: SnapshotVariant | undefined, at: string): SnapshotVariant {
+  const base = prev?.baseline ?? (prev ? baselineOf(prev, at) : baselineOf(next, at))
+  const baseline = { ...base }
+  if (baseline.unitCost === undefined && next.unitCost !== undefined) baseline.unitCost = next.unitCost
+  if (baseline.price === undefined && next.price !== undefined) baseline.price = next.price
+  return { ...next, baseline }
+}
+
+function baselineOf(v: SnapshotVariant, at: string) {
+  return { onHand: v.onHand, unitCost: v.unitCost, price: v.price, at }
 }
 
 function defaultName(): string {

@@ -2,12 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { SessionFile, ShopifyStatus } from '@shared/types'
 import { variantAdminUrl } from '@shared/adminUrl'
-import { buildReviewRows, STATUS_LABEL, type ReviewRow, type Status } from '@shared/status'
+import { buildReviewRows, shrinkage, STATUS_LABEL, type ReviewRow, type Status } from '@shared/status'
 import StubNotice from '../components/StubNotice.vue'
 import { useCatalogDownload } from '../composables/useCatalogDownload'
 import { errorMessage } from '../errors'
 import { go } from '../router'
-import { fmtDiff, fmtNumber, fmtTime } from '../format'
+import { fmtDate, fmtDiff, fmtMoney, fmtNumber, fmtTime } from '../format'
 
 const props = defineProps<{ sessionId: string }>()
 
@@ -126,6 +126,19 @@ const totals = computed(() => {
 
 const hasSnapshot = computed(() => Boolean(file.value?.session.snapshotAt))
 
+// Lost / found inventory value, fixed to the numbers the count started with.
+const value = computed(() => (file.value && hasSnapshot.value ? shrinkage(file.value) : null))
+const currency = computed(() => file.value?.session.currency)
+function rowValue(r: ReviewRow): string {
+  const line = r.variant ? value.value?.byVariant.get(r.variant.variantId) : undefined
+  if (!line || line.unitCost === null) return '—'
+  return fmtMoney(line.diff * line.unitCost, currency.value, true)
+}
+const baselineDate = computed(() => {
+  const at = file.value?.snapshot.find((v) => v.baseline)?.baseline?.at ?? file.value?.session.snapshotAt
+  return at ? `${fmtDate(at)}, ${fmtTime(at)}` : null
+})
+
 // --- Fix in Shopify + per-row sync (over / short / not counted) ---
 const FIXABLE: Status[] = ['over', 'short', 'not-counted']
 const isFixable = (r: ReviewRow) => r.variant !== null && FIXABLE.includes(r.status)
@@ -233,6 +246,39 @@ watch(refresh.state, async (s) => {
         </template>
       </p>
 
+      <section v-if="value" class="value" aria-label="Inventory value">
+        <div class="value-tile lost">
+          <span class="value-label">Lost</span>
+          <strong>{{ fmtMoney(value.lost.cost, currency) }}</strong>
+          <span class="value-sub">
+            at cost · {{ fmtMoney(value.lost.retail, currency) }} retail ·
+            {{ fmtNumber(value.lost.units) }} units in {{ fmtNumber(value.lost.variants) }} items
+          </span>
+        </div>
+        <div class="value-tile found">
+          <span class="value-label">Found</span>
+          <strong>{{ fmtMoney(value.found.cost, currency) }}</strong>
+          <span class="value-sub">
+            at cost · {{ fmtMoney(value.found.retail, currency) }} retail ·
+            {{ fmtNumber(value.found.units) }} units in {{ fmtNumber(value.found.variants) }} items
+          </span>
+        </div>
+        <div class="value-tile net">
+          <span class="value-label">Net</span>
+          <strong>{{ fmtMoney(value.net.cost, currency, true) }}</strong>
+          <span class="value-sub">at cost · {{ fmtMoney(value.net.retail, currency, true) }} retail</span>
+        </div>
+        <p class="value-note">
+          <template v-if="value.costsMissing">
+            Costs weren't downloaded for this count yet. Use Refresh Shopify numbers to add them; the starting on-hand is kept.
+          </template>
+          <template v-else>
+            Measured against Shopify on-hand when the count started<template v-if="baselineDate"> ({{ baselineDate }})</template>, so syncing rows doesn't change it.
+          </template>
+          <template v-if="value.noCost"> {{ value.noCost === 1 ? '1 item' : `${fmtNumber(value.noCost)} items` }} with a difference {{ value.noCost === 1 ? 'has' : 'have' }} no cost in Shopify and {{ value.noCost === 1 ? "isn't" : "aren't" }} in the cost totals.</template>
+        </p>
+      </section>
+
       <div class="table-wrap">
         <table>
           <thead>
@@ -244,6 +290,7 @@ watch(refresh.state, async (s) => {
               <th class="num">Counted</th>
               <th class="num">On-hand</th>
               <th class="num">Diff</th>
+              <th class="num" title="Difference × unit cost, against on-hand when the count started">Value</th>
               <th>Status</th>
               <th class="sync-col"><span class="sr-only">Sync</span></th>
             </tr>
@@ -296,6 +343,7 @@ watch(refresh.state, async (s) => {
               <td class="num strong"><div class="cell">{{ fmtNumber(r.counted) }}</div></td>
               <td class="num muted"><div class="cell">{{ r.onHand === null ? '—' : fmtNumber(r.onHand) }}</div></td>
               <td class="num diff"><div class="cell">{{ r.diff === null ? '—' : fmtDiff(r.diff) }}</div></td>
+              <td class="num muted value-cell"><div class="cell">{{ rowValue(r) }}</div></td>
               <td>
                 <div class="cell">
                 <span class="pill status">{{ STATUS_LABEL[r.status] }}</span>
@@ -324,7 +372,7 @@ watch(refresh.state, async (s) => {
               </td>
             </tr>
             <tr v-if="visibleRows.length === 0">
-              <td colspan="9" class="empty">
+              <td colspan="10" class="empty">
                 {{ search ? 'Nothing matches your search.' : 'Nothing in this list.' }}
               </td>
             </tr>
@@ -630,6 +678,52 @@ tr.collapsing .cell {
   tr.flashing td {
     animation: none;
   }
+}
+.value {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin: 12px 20px 0;
+}
+.value-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.value-label {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.value-tile strong {
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.value-tile.lost strong {
+  color: var(--short);
+}
+.value-tile.found strong {
+  color: var(--over);
+}
+.value-sub {
+  font-size: 13px;
+  color: var(--muted);
+}
+.value-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.value-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .empty {
   padding: 48px 12px;

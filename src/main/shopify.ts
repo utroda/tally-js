@@ -278,25 +278,29 @@ export class ShopifyClient {
    * and no 25,000-item pagination cap. If Shopify rejects the bulk request
    * itself, falls back to paging.
    */
-  async downloadSnapshot(locationId: string, onProgress: ProgressFn, signal: AbortSignal): Promise<SnapshotVariant[]> {
+  async downloadSnapshot(
+    locationId: string,
+    onProgress: ProgressFn,
+    signal: AbortSignal
+  ): Promise<{ variants: SnapshotVariant[]; currency: string | null }> {
     if (!LOCATION_GID.test(locationId)) throw new ShopifyError('Saved Shopify location ID looks wrong. Choose it again in Settings.')
-    const total = await this.variantCount(signal)
+    const { total, currency } = await this.catalogInfo(signal)
     try {
-      return await this.downloadBulk(locationId, total, onProgress, signal)
+      return { variants: await this.downloadBulk(locationId, total, onProgress, signal), currency }
     } catch (err) {
       if (!(err instanceof BulkUnavailableError) || signal.aborted) throw err
       console.warn(`Bulk export unavailable, falling back to paging: ${err.message}`)
-      return this.downloadPaged(locationId, total, onProgress, signal)
+      return { variants: await this.downloadPaged(locationId, total, onProgress, signal), currency }
     }
   }
 
-  private async variantCount(signal: AbortSignal): Promise<number> {
-    const data = await this.graphql<{ productVariantsCount: { count: number } | null }>(
-      `query TallyCount { productVariantsCount(limit: null) { count } }`,
+  private async catalogInfo(signal: AbortSignal): Promise<{ total: number; currency: string | null }> {
+    const data = await this.graphql<{ shop: { currencyCode: string } | null; productVariantsCount: { count: number } | null }>(
+      `query TallyCount { shop { currencyCode } productVariantsCount(limit: null) { count } }`,
       {},
       signal
     )
-    return data.productVariantsCount?.count ?? 0
+    return { total: data.productVariantsCount?.count ?? 0, currency: data.shop?.currencyCode ?? null }
   }
 
   private async downloadBulk(
@@ -445,8 +449,16 @@ function toSnapshotVariant(n: VariantNode): SnapshotVariant {
     productTitle: n.product.title,
     variantTitle: n.title,
     imageUrl: n.product.featuredMedia?.preview?.image?.url ?? null,
-    onHand: qty?.quantity ?? 0
+    onHand: qty?.quantity ?? 0,
+    unitCost: money(n.inventoryItem?.unitCost?.amount),
+    price: money(n.price)
   }
+}
+
+function money(raw: string | number | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : null
 }
 
 interface VariantNode {
@@ -454,8 +466,10 @@ interface VariantNode {
   sku: string | null
   barcode: string | null
   title: string
+  price: string | null
   product: { id: string; title: string; featuredMedia: { preview: { image: { url: string } | null } | null } | null }
   inventoryItem: {
+    unitCost: { amount: string } | null
     inventoryLevel: { quantities: { name: string; quantity: number }[] } | null
   } | null
 }
@@ -473,12 +487,14 @@ const VARIANT_FIELDS = `
   sku
   barcode
   title
+  price
   product {
     id
     title
     featuredMedia { preview { image { url(transform: { maxWidth: 160 }) } } }
   }
   inventoryItem {
+    unitCost { amount }
     inventoryLevel(locationId: $locationId) {
       quantities(names: ["on_hand"]) { name quantity }
     }
