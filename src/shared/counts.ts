@@ -1,4 +1,4 @@
-import type { Count, ScanEvent, SessionFile, SessionSummary } from './types'
+import type { Count, ScanEvent } from './types'
 
 /** Trim and upper-case a code so SKUs and barcodes compare consistently. */
 export function normalizeCode(raw: string): string {
@@ -38,18 +38,4 @@ export function replayEvents(
   const counts: Record<string, Count> = {}
   for (const event of events) applyEvent(counts, event, lookup(event.code))
   return counts
-}
-
-export function summarize(file: SessionFile): SessionSummary {
-  let units = 0
-  let variants = 0
-  let unknown = 0
-  let lastScanAt: string | null = null
-  for (const c of Object.values(file.counts)) {
-    units += c.count
-    if (c.variantId) variants++
-    else unknown++
-    if (!lastScanAt || c.lastScannedAt > lastScanAt) lastScanAt = c.lastScannedAt
-  }
-  return { ...file.session, units, variants, unknown, lastScanAt }
 }

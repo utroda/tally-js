@@ -1,0 +1,336 @@
+import type { ShopifyTestResult, SnapshotVariant } from '@shared/types'
+
+/** Pinned Admin API version (docs/PLAN.md → Shopify integration). */
+export const API_VERSION = '2026-10'
+export const REQUIRED_SCOPES = ['read_products', 'read_inventory', 'read_locations']
+
+export interface ShopifyConfig {
+  domain: string
+  clientId: string
+  clientSecret: string
+}
+
+/**
+ * Accepts "my-store", "my-store.myshopify.com" or a pasted admin URL and
+ * returns "my-store.myshopify.com". Anything else is rejected, so the client
+ * secret is only ever sent to a *.myshopify.com host.
+ */
+export function normalizeDomain(input: string): string {
+  let s = input.trim().toLowerCase()
+  s = s.replace(/^https?:\/\//, '').split(/[/?#]/)[0]
+  if (!s.includes('.')) s = `${s}.myshopify.com`
+  if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(s)) {
+    throw new Error('Store domain must look like your-store.myshopify.com')
+  }
+  return s
+}
+
+export class ShopifyError extends Error {}
+
+class MaxCostError extends ShopifyError {}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const t = setTimeout(resolve, ms)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(t)
+      reject(signal.reason)
+    })
+  })
+
+interface Token {
+  value: string
+  expiresAt: number
+  key: string
+  scopes: string[]
+}
+
+interface GraphQLResponse<T> {
+  data?: T
+  errors?: { message: string; extensions?: { code?: string } }[]
+  extensions?: {
+    cost?: {
+      requestedQueryCost: number
+      throttleStatus?: { currentlyAvailable: number; restoreRate: number; maximumAvailable: number }
+    }
+  }
+}
+
+/**
+ * Read-only Shopify Admin API client. Runs only in the main process.
+ * Auth is the client credentials grant: tokens last 24 h, so one is fetched on
+ * first use, refreshed a minute before expiry, and re-fetched after any 401.
+ */
+export class ShopifyClient {
+  private token: Token | null = null
+  /** Cost points left in Shopify's leaky bucket, from the last response. */
+  private bucket: { available: number; restoreRate: number } | null = null
+
+  /**
+   * @param baseUrl Dev/test only: send requests somewhere other than
+   *   https://{domain} (a local mock). Never set in packaged builds.
+   */
+  constructor(
+    private config: () => Promise<ShopifyConfig | null>,
+    private baseUrl?: string
+  ) {}
+
+  private origin(domain: string): string {
+    return this.baseUrl ?? `https://${domain}`
+  }
+
+  invalidate(): void {
+    this.token = null
+  }
+
+  private async requireConfig(): Promise<ShopifyConfig> {
+    const c = await this.config()
+    if (!c) throw new ShopifyError('Shopify is not set up yet. Add your store and app keys in Settings.')
+    return c
+  }
+
+  private async getToken(signal?: AbortSignal): Promise<Token> {
+    const c = await this.requireConfig()
+    const key = `${c.domain}|${c.clientId}`
+    if (this.token && this.token.key === key && Date.now() < this.token.expiresAt - 60_000) {
+      return this.token
+    }
+
+    let res: Response
+    try {
+      res = await fetch(`${this.origin(c.domain)}/admin/oauth/access_token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+        body: new URLSearchParams({
+          grant_type: 'client_credentials',
+          client_id: c.clientId,
+          client_secret: c.clientSecret
+        }),
+        signal
+      })
+    } catch (err) {
+      if (signal?.aborted) throw err
+      throw new ShopifyError(`Couldn't reach ${c.domain}. Check the store domain and your internet connection.`)
+    }
+
+    const text = await res.text()
+    if (!res.ok) {
+      if (res.status === 404) throw new ShopifyError(`No Shopify store found at ${c.domain}.`)
+      if (/shop_not_permitted/.test(text)) {
+        throw new ShopifyError(
+          'Shopify refused this store for these keys. The app and the store must belong to the same Shopify organization, and the app must be installed on the store.'
+        )
+      }
+      if (/invalid_client|invalid_request|unauthorized/i.test(text) || res.status === 400 || res.status === 401) {
+        throw new ShopifyError('Shopify rejected the client ID or secret. Copy them again from the Dev Dashboard.')
+      }
+      throw new ShopifyError(`Shopify sign-in failed (HTTP ${res.status}).`)
+    }
+
+    let body: { access_token?: string; scope?: string; expires_in?: number }
+    try {
+      body = JSON.parse(text)
+    } catch {
+      throw new ShopifyError('Shopify sent an unexpected sign-in response.')
+    }
+    if (!body.access_token) throw new ShopifyError('Shopify sign-in returned no access token.')
+
+    this.token = {
+      value: body.access_token,
+      expiresAt: Date.now() + (body.expires_in ?? 86_399) * 1000,
+      key,
+      scopes: (body.scope ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+    }
+    return this.token
+  }
+
+  async graphql<T>(query: string, variables: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+    const c = await this.requireConfig()
+    for (let attempt = 0; ; attempt++) {
+      const token = await this.getToken(signal)
+      let res: Response
+      try {
+        res = await fetch(`${this.origin(c.domain)}/admin/api/${API_VERSION}/graphql.json`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'X-Shopify-Access-Token': token.value
+          },
+          body: JSON.stringify({ query, variables }),
+          signal
+        })
+      } catch (err) {
+        if (signal?.aborted) throw err
+        if (attempt < 3) {
+          await sleep(1000 * (attempt + 1), signal)
+          continue
+        }
+        throw new ShopifyError('Lost the connection to Shopify.')
+      }
+
+      if (res.status === 401 && attempt === 0) {
+        this.invalidate()
+        continue
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt < 5) {
+        await sleep(1000 * (attempt + 1), signal)
+        continue
+      }
+      if (!res.ok) throw new ShopifyError(`Shopify API error (HTTP ${res.status}).`)
+
+      const json = (await res.json()) as GraphQLResponse<T>
+      const status = json.extensions?.cost?.throttleStatus
+      if (status) this.bucket = { available: status.currentlyAvailable, restoreRate: status.restoreRate }
+
+      if (json.errors?.length) {
+        const codes = json.errors.map((e) => e.extensions?.code)
+        if (codes.includes('THROTTLED') && attempt < 8) {
+          await sleep(1000, signal)
+          continue
+        }
+        if (codes.includes('MAX_COST_EXCEEDED')) throw new MaxCostError(json.errors[0].message)
+        if (codes.includes('ACCESS_DENIED')) {
+          throw new ShopifyError(
+            `Shopify denied access: ${json.errors[0].message} The app needs ${REQUIRED_SCOPES.join(', ')}.`
+          )
+        }
+        throw new ShopifyError(`Shopify: ${json.errors.map((e) => e.message).join('; ')}`)
+      }
+      if (!json.data) throw new ShopifyError('Shopify returned no data.')
+      return json.data
+    }
+  }
+
+  /** Wait until the throttle bucket can afford a query of roughly `cost` points. */
+  private async pace(cost: number, signal?: AbortSignal): Promise<void> {
+    if (!this.bucket || this.bucket.available >= cost) return
+    const wait = ((cost - this.bucket.available) / Math.max(this.bucket.restoreRate, 1)) * 1000
+    await sleep(Math.min(wait, 10_000), signal)
+  }
+
+  async test(): Promise<ShopifyTestResult> {
+    const token = await this.getToken()
+    const missing = REQUIRED_SCOPES.filter((s) => !token.scopes.includes(s))
+    // Shopify can grant write_* in place of read_*; accept either.
+    const reallyMissing = missing.filter((s) => !token.scopes.includes(s.replace('read_', 'write_')))
+    if (token.scopes.length && reallyMissing.length) {
+      throw new ShopifyError(
+        `The app is missing scopes: ${reallyMissing.join(', ')}. Add them in the Dev Dashboard, release a new version and reinstall it on the store.`
+      )
+    }
+
+    const data = await this.graphql<{
+      shop: { name: string; myshopifyDomain: string }
+      locations: { nodes: { id: string; name: string }[] }
+      productVariantsCount: { count: number } | null
+    }>(`query TallyTest {
+      shop { name myshopifyDomain }
+      locations(first: 50) { nodes { id name } }
+      productVariantsCount(limit: null) { count }
+    }`)
+    return {
+      shopName: data.shop.name,
+      domain: data.shop.myshopifyDomain,
+      locations: data.locations.nodes,
+      variantCount: data.productVariantsCount?.count ?? 0
+    }
+  }
+
+  /**
+   * Page through every variant with SKU, barcode, titles, a ~160 px image and
+   * on-hand at `locationId`. Page size starts at 100 (a 250 page with this
+   * nesting can exceed Shopify's 1,000-point query cap) and halves on
+   * MAX_COST_EXCEEDED.
+   */
+  async downloadSnapshot(
+    locationId: string,
+    onProgress: (done: number, total: number) => void,
+    signal: AbortSignal
+  ): Promise<SnapshotVariant[]> {
+    const countData = await this.graphql<{ productVariantsCount: { count: number } | null }>(
+      `query TallyCount { productVariantsCount(limit: null) { count } }`,
+      {},
+      signal
+    )
+    let total = countData.productVariantsCount?.count ?? 0
+    onProgress(0, total)
+
+    const variants: SnapshotVariant[] = []
+    let after: string | null = null
+    let pageSize = 100
+    let lastCost = 0
+
+    for (;;) {
+      await this.pace(lastCost, signal)
+      let page: VariantPage
+      try {
+        page = await this.graphql<VariantPage>(VARIANTS_QUERY, { first: pageSize, after, locationId }, signal)
+      } catch (err) {
+        if (err instanceof MaxCostError && pageSize > 10) {
+          pageSize = Math.floor(pageSize / 2)
+          continue
+        }
+        throw err
+      }
+      lastCost = pageSize * 10
+
+      for (const n of page.productVariants.nodes) {
+        const qty = n.inventoryItem?.inventoryLevel?.quantities?.find((q) => q.name === 'on_hand')
+        variants.push({
+          variantId: n.id,
+          sku: n.sku || null,
+          barcode: n.barcode || null,
+          productTitle: n.product.title,
+          variantTitle: n.title,
+          imageUrl: n.product.featuredMedia?.preview?.image?.url ?? null,
+          onHand: qty?.quantity ?? 0
+        })
+      }
+      if (variants.length > total) total = variants.length
+      onProgress(variants.length, total)
+
+      if (!page.productVariants.pageInfo.hasNextPage) break
+      after = page.productVariants.pageInfo.endCursor
+    }
+    onProgress(variants.length, variants.length)
+    return variants
+  }
+}
+
+interface VariantPage {
+  productVariants: {
+    pageInfo: { hasNextPage: boolean; endCursor: string | null }
+    nodes: {
+      id: string
+      sku: string | null
+      barcode: string | null
+      title: string
+      product: { title: string; featuredMedia: { preview: { image: { url: string } | null } | null } | null }
+      inventoryItem: {
+        inventoryLevel: { quantities: { name: string; quantity: number }[] } | null
+      } | null
+    }[]
+  }
+}
+
+const VARIANTS_QUERY = `query TallyVariants($first: Int!, $after: String, $locationId: ID!) {
+  productVariants(first: $first, after: $after, sortKey: ID) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      id
+      sku
+      barcode
+      title
+      product {
+        title
+        featuredMedia { preview { image { url(transform: { maxWidth: 160 }) } } }
+      }
+      inventoryItem {
+        inventoryLevel(locationId: $locationId) {
+          quantities(names: ["on_hand"]) { name quantity }
+        }
+      }
+    }
+  }
+}`

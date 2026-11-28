@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { applyEvent, normalizeCode, replayEvents, summarize } from './counts'
-import type { Count, ScanEvent, SessionFile } from './types'
+import { applyEvent, normalizeCode, replayEvents } from './counts'
+import type { Count, ScanEvent } from './types'
 
 const add = (code: string, at: string): ScanEvent => ({ kind: 'add', code, at, delta: 1 })
 const set = (code: string, at: string, value: number): ScanEvent => ({ kind: 'set', code, at, value })
@@ -40,21 +40,5 @@ describe('replayEvents', () => {
     for (const e of events) applyEvent(live, e, null)
     expect(replayEvents(events)).toEqual(live)
     expect(live['B'].count).toBe(6)
-  })
-})
-
-describe('summarize', () => {
-  it('totals units, matched variants and unknown codes', () => {
-    const file: SessionFile = {
-      version: 1,
-      session: { id: 'x', name: 'n', createdAt: 't0', closedAt: null, locationId: null, snapshotAt: null },
-      snapshot: [],
-      events: [],
-      counts: {
-        A: { code: 'A', variantId: 'v1', count: 3, firstScannedAt: 't1', lastScannedAt: 't5' },
-        B: { code: 'B', variantId: null, count: 2, firstScannedAt: 't2', lastScannedAt: 't3' }
-      }
-    }
-    expect(summarize(file)).toMatchObject({ units: 5, variants: 1, unknown: 1, lastScanAt: 't5' })
   })
 })

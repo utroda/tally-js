@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import type { Count, ScanResult, SessionFile, SnapshotVariant } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
+import { buildCodeIndex, lookupCode } from '@shared/status'
+import { errorMessage } from '../errors'
 import { useScanner, type ScanSource } from '../composables/useScanner'
 import OverwriteDialog from '../components/OverwriteDialog.vue'
 import { go } from '../router'
@@ -15,7 +17,7 @@ const scanField = ref<HTMLInputElement | null>(null)
 const search = ref('')
 
 type LastScan =
-  | { kind: 'found' | 'unknown' | 'recorded'; code: string; label: string; count: number }
+  | { kind: 'found' | 'unknown' | 'duplicate' | 'recorded'; code: string; label: string; count: number }
   | { kind: 'error'; code: string; message: string }
 const lastScan = ref<LastScan | null>(null)
 /** Row whose count is being overwritten; scanning pauses while set. */
@@ -42,31 +44,57 @@ onMounted(async () => {
     setTiming(settings.scannerGapMs, settings.minCodeLength)
     scanField.value?.focus()
   } catch (e) {
-    loadError.value = e instanceof Error ? e.message : String(e)
+    loadError.value = errorMessage(e)
   }
 })
 
 const hasSnapshot = computed(() => Boolean(file.value?.session.snapshotAt))
 
-const variantsById = computed(() => {
-  const map = new Map<string, SnapshotVariant>()
-  for (const v of file.value?.snapshot ?? []) map.set(v.variantId, v)
-  return map
-})
+// Same lookup as the main process and Review (SKU/barcode, UPC/EAN leading zero).
+const codeIndex = computed(() => buildCodeIndex(file.value?.snapshot ?? []))
 
 interface Row {
+  /** Variant ID, or the code for unknown/duplicate rows. */
+  key: string
+  /** Every code scanned for this row, newest first (a product can be scanned by SKU and barcode). */
+  codes: string[]
+  /** Combined count; `code` is the most recently scanned one. */
   count: Count
   variant: SnapshotVariant | null
+  /** 2+ variants share this code, so the scan can't be attributed. */
+  duplicates: SnapshotVariant[]
   diff: number | null
 }
 
 const rows = computed<Row[]>(() => {
   const counts = Object.values(file.value?.counts ?? {})
   counts.sort((a, b) => b.lastScannedAt.localeCompare(a.lastScannedAt))
-  return counts.map((count) => {
-    const variant = count.variantId ? (variantsById.value.get(count.variantId) ?? null) : null
-    return { count, variant, diff: variant ? count.count - variant.onHand : null }
-  })
+  // Newest first, so the first count seen for a variant is its latest scan.
+  const byKey = new Map<string, Row>()
+  for (const count of counts) {
+    const matches = lookupCode(codeIndex.value, count.code)
+    const variant = matches.length === 1 ? matches[0] : null
+    const key = variant ? variant.variantId : `code:${count.code}`
+    const row = byKey.get(key)
+    if (row) {
+      row.codes.push(count.code)
+      row.count = {
+        ...row.count,
+        count: row.count.count + count.count,
+        firstScannedAt: count.firstScannedAt < row.count.firstScannedAt ? count.firstScannedAt : row.count.firstScannedAt
+      }
+    } else {
+      byKey.set(key, {
+        key,
+        codes: [count.code],
+        count: { ...count },
+        variant,
+        duplicates: matches.length > 1 ? matches : [],
+        diff: null
+      })
+    }
+  }
+  return [...byKey.values()].map((r) => ({ ...r, diff: r.variant ? r.count.count - r.variant.onHand : null }))
 })
 
 const filteredRows = computed(() => {
@@ -83,15 +111,15 @@ const totals = computed(() => {
   let units = 0
   let variants = 0
   let unknown = 0
-  for (const { count } of rows.value) {
+  for (const { count, variant } of rows.value) {
     units += count.count
-    if (count.variantId) variants++
+    if (variant) variants++
     else unknown++
   }
   return { units, variants, unknown }
 })
 
-const latestCode = computed(() => rows.value[0]?.count.code ?? null)
+const latestKey = computed(() => rows.value[0]?.key ?? null)
 
 // Responses can resolve out of order during fast scanning; only apply the
 // newest response per code so a stale total never overwrites a newer one.
@@ -114,17 +142,22 @@ async function record(code: string, _source: ScanSource): Promise<void> {
     apply(result, seq)
     showLast(result)
   } catch (e) {
-    lastScan.value = { kind: 'error', code, message: e instanceof Error ? e.message : String(e) }
+    lastScan.value = { kind: 'error', code, message: errorMessage(e) }
   }
 }
 
 function showLast(result: ScanResult): void {
-  const { count, variant } = result
+  const { count, matches } = result
+  const variant = matches.length === 1 ? matches[0] : null
+  // One product can be scanned by SKU and by barcode; show its combined total.
+  const total = variant
+    ? rows.value.filter((r) => r.variant?.variantId === variant.variantId).reduce((n, r) => n + r.count.count, 0)
+    : count.count
   lastScan.value = {
-    kind: variant ? 'found' : hasSnapshot.value ? 'unknown' : 'recorded',
+    kind: variant ? 'found' : matches.length > 1 ? 'duplicate' : hasSnapshot.value ? 'unknown' : 'recorded',
     code: count.code,
-    label: variant?.sku ?? count.code,
-    count: count.count
+    label: variant ? `${variant.productTitle}${variant.variantTitle !== 'Default Title' ? ` · ${variant.variantTitle}` : ''}` : count.code,
+    count: total
   }
 }
 
@@ -132,8 +165,13 @@ async function confirmOverwrite(value: number): Promise<void> {
   const row = editing.value
   editing.value = null
   if (!row) return
-  const seq = ++requestSeq
   try {
+    // A merged row's new total goes on its latest code; its other codes are set to 0.
+    for (const other of row.codes.slice(1)) {
+      const seq = ++requestSeq
+      apply(await window.tally.sessions.overwrite(props.sessionId, other, 0), seq)
+    }
+    const seq = ++requestSeq
     const result = await window.tally.sessions.overwrite(props.sessionId, row.count.code, value)
     apply(result, seq)
     showLast(result)
@@ -141,7 +179,7 @@ async function confirmOverwrite(value: number): Promise<void> {
     lastScan.value = {
       kind: 'error',
       code: row.count.code,
-      message: e instanceof Error ? e.message : String(e)
+      message: errorMessage(e)
     }
   }
   scanField.value?.focus()
@@ -211,10 +249,11 @@ function focusScanField(): void {
           Couldn't save {{ lastScan.code }}: {{ lastScan.message }}
         </span>
         <span v-else-if="lastScan" class="chip" :class="`chip-${lastScan.kind}`" role="status">
-          <svg v-if="lastScan.kind !== 'unknown'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+          <svg v-if="lastScan.kind === 'found' || lastScan.kind === 'recorded'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
             <path d="M5 12l5 5L20 7" />
           </svg>
           <template v-if="lastScan.kind === 'unknown'">Unknown code: {{ lastScan.code }} → {{ lastScan.count }}</template>
+          <template v-else-if="lastScan.kind === 'duplicate'">Duplicate: {{ lastScan.code }} matches several products → {{ lastScan.count }}</template>
           <template v-else>Last scan: {{ lastScan.label }} → {{ fmtNumber(lastScan.count) }}</template>
         </span>
         <span class="hint">Newest scans first. Counts are locked; use the pencil to overwrite one.</span>
@@ -239,10 +278,11 @@ function focusScanField(): void {
           <tbody>
             <tr
               v-for="row in filteredRows"
-              :key="row.count.code"
+              :key="row.key"
               :class="{
-                latest: row.count.code === latestCode,
-                unknown: hasSnapshot && !row.variant
+                latest: row.key === latestKey,
+                unknown: hasSnapshot && !row.variant && !row.duplicates.length,
+                duplicate: row.duplicates.length > 0
               }"
             >
               <td>
@@ -252,7 +292,11 @@ function focusScanField(): void {
               <td>
                 <template v-if="row.variant">
                   <span class="product">{{ row.variant.productTitle }}</span>
-                  <span class="variant">{{ row.variant.variantTitle }}</span>
+                  <span v-if="row.variant.variantTitle !== 'Default Title'" class="variant">{{ row.variant.variantTitle }}</span>
+                </template>
+                <template v-else-if="row.duplicates.length">
+                  <span class="product">Matches {{ row.duplicates.length }} products</span>
+                  <span class="variant">{{ row.duplicates.map((d) => d.productTitle).join(', ') }}</span>
                 </template>
                 <template v-else-if="hasSnapshot">
                   <span class="product">Not in Shopify</span>
@@ -292,7 +336,7 @@ function focusScanField(): void {
     <OverwriteDialog
       v-if="editing"
       :title="editing.variant?.productTitle ?? (hasSnapshot ? 'Not in Shopify' : 'No product details yet')"
-      :subtitle="editing.variant?.variantTitle ?? null"
+      :subtitle="editing.variant && editing.variant.variantTitle !== 'Default Title' ? editing.variant.variantTitle : null"
       :code="editing.variant?.sku ?? editing.count.code"
       :current="editing.count.count"
       :on-hand="editing.variant?.onHand ?? null"
@@ -426,6 +470,13 @@ function focusScanField(): void {
 .chip-recorded {
   background: var(--found-bg);
   color: var(--found-fg);
+}
+.chip-duplicate {
+  background: var(--neutral-bg);
+  color: var(--text);
+}
+tr.duplicate td {
+  background: var(--surface-alt);
 }
 .chip-unknown {
   background: var(--unknown-bg);

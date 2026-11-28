@@ -1,5 +1,5 @@
 import { normalizeCode } from './counts'
-import type { Count, SessionFile, SnapshotVariant } from './types'
+import type { Count, SessionFile, SessionSummary, SnapshotVariant } from './types'
 
 /** See docs/PLAN.md → Mismatch rules. Used by the Review screen and (later) the Excel export. */
 export type Status = 'match' | 'over' | 'short' | 'not-counted' | 'unknown' | 'duplicate'
@@ -48,6 +48,23 @@ export function buildCodeIndex(snapshot: SnapshotVariant[]): Map<string, Snapsho
   return index
 }
 
+/**
+ * Variants matching a scanned code. Exact SKU/barcode match first; for numeric
+ * codes, fall back to adding or dropping one leading zero, since UPC-A (12
+ * digits) and EAN-13 (13 digits) of the same product differ by a leading 0.
+ * More than one result means the code is ambiguous (a duplicate).
+ */
+export function lookupCode(index: Map<string, SnapshotVariant[]>, rawCode: string): SnapshotVariant[] {
+  const code = normalizeCode(rawCode)
+  const exact = index.get(code)
+  if (exact?.length) return exact
+  if (/^\d+$/.test(code)) {
+    const alt = code.startsWith('0') ? code.slice(1) : `0${code}`
+    return index.get(alt) ?? []
+  }
+  return []
+}
+
 export function variantStatus(counted: number, onHand: number, scanned: boolean): Status {
   if (!scanned) return 'not-counted'
   if (counted === onHand) return 'match'
@@ -64,7 +81,7 @@ export function buildReviewRows(file: SessionFile): ReviewRow[] {
   const rows: ReviewRow[] = []
 
   for (const count of Object.values(file.counts)) {
-    const matches = index.get(count.code) ?? []
+    const matches = lookupCode(index, count.code)
     if (matches.length === 1) {
       const v = matches[0]
       const entry = byVariant.get(v.variantId) ?? { variant: v, counts: [] }
@@ -120,4 +137,20 @@ export function buildReviewRows(file: SessionFile): ReviewRow[] {
       STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) ||
       (a.variant?.productTitle ?? a.codes[0] ?? '').localeCompare(b.variant?.productTitle ?? b.codes[0] ?? '')
   )
+}
+
+/** Sessions-list numbers. `mismatched` (over + short) needs a Shopify snapshot. */
+export function summarize(file: SessionFile): SessionSummary {
+  let units = 0
+  let lastScanAt: string | null = null
+  for (const c of Object.values(file.counts)) {
+    units += c.count
+    if (!lastScanAt || c.lastScannedAt > lastScanAt) lastScanAt = c.lastScannedAt
+  }
+  const codes = Object.keys(file.counts).length
+  let mismatched: number | null = null
+  if (file.session.snapshotAt) {
+    mismatched = buildReviewRows(file).filter((r) => r.status === 'over' || r.status === 'short').length
+  }
+  return { ...file.session, units, codes, mismatched, lastScanAt }
 }

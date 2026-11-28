@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { SessionFile } from '@shared/types'
 import { buildReviewRows, STATUS_LABEL, type ReviewRow, type Status } from '@shared/status'
 import StubNotice from '../components/StubNotice.vue'
+import { useCatalogDownload } from '../composables/useCatalogDownload'
+import { errorMessage } from '../errors'
 import { go } from '../router'
 import { fmtDiff, fmtNumber, fmtTime } from '../format'
 
@@ -17,7 +19,7 @@ onMounted(async () => {
   try {
     file.value = await window.tally.sessions.open(props.sessionId)
   } catch (e) {
-    loadError.value = e instanceof Error ? e.message : String(e)
+    loadError.value = errorMessage(e)
   }
 })
 
@@ -65,9 +67,25 @@ const hasSnapshot = computed(() => Boolean(file.value?.session.snapshotAt))
 function exportExcel(): void {
   notice.value = "Excel export isn't built yet (Milestone 5). Your counts are saved and will export once it is."
 }
-function refreshShopify(): void {
-  notice.value = "Refreshing Shopify numbers needs the Shopify connection, which arrives in Milestone 3."
+// Refresh Shopify numbers: re-download on-hand, then swap the session's snapshot.
+const refresh = useCatalogDownload()
+const refreshError = ref<string | null>(null)
+
+async function refreshShopify(): Promise<void> {
+  notice.value = null
+  refreshError.value = null
+  await refresh.start()
 }
+
+watch(refresh.state, async (s) => {
+  if (s === 'error') refreshError.value = refresh.error.value
+  if (s !== 'done' || !refresh.downloadId.value) return
+  try {
+    file.value = await window.tally.sessions.applySnapshot(props.sessionId, refresh.downloadId.value)
+  } catch (e) {
+    refreshError.value = errorMessage(e)
+  }
+})
 </script>
 
 <template>
@@ -99,19 +117,25 @@ function refreshShopify(): void {
         </div>
         <label for="search" class="sr-only">Search</label>
         <input id="search" v-model="search" class="search" placeholder="Search product, SKU or barcode" autocomplete="off" />
-        <button type="button" class="btn" @click="refreshShopify">Refresh Shopify numbers</button>
+        <button type="button" class="btn" :disabled="refresh.state.value === 'running'" @click="refreshShopify">
+          <template v-if="refresh.state.value === 'running'">
+            Refreshing… {{ fmtNumber(refresh.done.value) }} / {{ fmtNumber(refresh.total.value) }}
+          </template>
+          <template v-else>Refresh Shopify numbers</template>
+        </button>
       </div>
 
       <div v-if="notice" class="notice-wrap">
         <StubNotice :message="notice" @dismiss="notice = null" />
       </div>
+      <p v-if="refreshError" class="refresh-error" role="alert">Couldn't refresh Shopify numbers: {{ refreshError }}</p>
 
       <p class="note">
         <template v-if="hasSnapshot && file?.session.snapshotAt">
           Shopify on-hand as of {{ fmtTime(file.session.snapshotAt) }}. To change a count, go back to scanning and use the pencil. Nothing is ever written to Shopify.
         </template>
         <template v-else>
-          No Shopify snapshot yet, so every scanned code shows as “Unknown code” until Shopify is connected (Milestone 3).
+          No Shopify numbers for this count yet, so every scanned code shows as “Unknown code”. Use Refresh Shopify numbers to download them.
         </template>
       </p>
 
@@ -138,7 +162,7 @@ function refreshShopify(): void {
               <td>
                 <template v-if="r.variant">
                   <span class="product">{{ r.variant.productTitle }}</span>
-                  <span class="variant">{{ r.variant.variantTitle }}</span>
+                  <span v-if="r.variant.variantTitle !== 'Default Title'" class="variant">{{ r.variant.variantTitle }}</span>
                 </template>
                 <template v-else-if="r.status === 'duplicate'">
                   <span class="product">Matches {{ r.duplicates.length }} variants</span>
@@ -244,6 +268,11 @@ function refreshShopify(): void {
   border-radius: 8px;
   font-size: 14px;
   background: var(--surface);
+}
+.refresh-error {
+  margin: 12px 20px 0;
+  color: var(--short);
+  font-size: 14px;
 }
 .notice-wrap {
   padding: 12px 20px 0;

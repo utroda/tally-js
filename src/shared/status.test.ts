@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildReviewRows } from './status'
+import { buildCodeIndex, buildReviewRows, lookupCode, summarize } from './status'
 import type { Count, SessionFile, SnapshotVariant } from './types'
 
 const v = (id: string, sku: string | null, barcode: string | null, onHand: number): SnapshotVariant => ({
@@ -67,5 +67,29 @@ describe('buildReviewRows', () => {
   it('sorts problems before matches', () => {
     const rows = buildReviewRows(file([v('m', 'M', null, 1), v('s', 'S', null, 5)], [c('M', 1), c('S', 1)]))
     expect(rows.map((r) => r.status)).toEqual(['short', 'match'])
+  })
+})
+
+describe('lookupCode', () => {
+  const index = buildCodeIndex([v('a', 'tote-l', '012345678905', 1), v('b', 'CAP', '4006381333931', 1)])
+  const ids = (code: string) => lookupCode(index, code).map((x) => x.variantId)
+
+  it('matches SKU case-insensitively and trims', () => expect(ids(' TOTE-L ')).toEqual(['a']))
+  it('matches barcode exactly', () => expect(ids('012345678905')).toEqual(['a']))
+  it('matches a UPC-A label scanned as EAN-13 (extra leading 0)', () => expect(ids('0012345678905')).toEqual(['a']))
+  it('matches an EAN-13 stored with a leading 0 scanned as UPC-A', () => expect(ids('12345678905')).toEqual(['a']))
+  it('does not strip more than one zero', () => expect(ids('2345678905')).toEqual([]))
+  it('returns nothing for unknown codes', () => expect(ids('NOPE')).toEqual([]))
+})
+
+describe('summarize', () => {
+  it('totals units and codes, and counts over + short as mismatched', () => {
+    const f = file([v('a', 'A', null, 5), v('b', 'B', null, 5), v('c', 'C', null, 5)], [c('A', 5), c('B', 7), c('X', 2)])
+    expect(summarize(f)).toMatchObject({ units: 14, codes: 3, mismatched: 1 })
+  })
+  it('leaves mismatched null without a snapshot', () => {
+    const f = file([], [c('A', 1)])
+    f.session.snapshotAt = null
+    expect(summarize(f).mismatched).toBeNull()
   })
 })

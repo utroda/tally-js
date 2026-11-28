@@ -50,8 +50,10 @@ export interface SessionFile {
 /** What the Sessions screen lists, without loading every event. */
 export interface SessionSummary extends Session {
   units: number
-  variants: number
-  unknown: number
+  /** Distinct scanned codes. */
+  codes: number
+  /** Over + short variants; null when the session has no Shopify snapshot. */
+  mismatched: number | null
   lastScanAt: string | null
 }
 
@@ -62,32 +64,85 @@ export interface Settings {
   minCodeLength: number
   sounds: boolean
   storeDomain: string | null
+  /** Shopify location whose on-hand is used, chosen in Settings. */
+  locationId: string | null
+  locationName: string | null
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   scannerGapMs: 50,
   minCodeLength: 3,
   sounds: true,
-  storeDomain: null
+  storeDomain: null,
+  locationId: null,
+  locationName: null
 }
 
 /** Result of recording a scan or overwrite, for the last-scan chip. */
 export interface ScanResult {
   count: Count
-  /** Snapshot variant the code matched, if any. */
-  variant: SnapshotVariant | null
+  /** Snapshot variants the code matched: 0 = unknown, 1 = found, 2+ = duplicate. */
+  matches: SnapshotVariant[]
 }
+
+export interface ShopifyStatus {
+  domain: string | null
+  clientId: string | null
+  /** A client secret is saved (it is never sent to the renderer). */
+  hasSecret: boolean
+  locationId: string | null
+  locationName: string | null
+}
+
+export interface ShopifyCredentialsInput {
+  domain: string
+  clientId: string
+  /** Empty keeps the saved secret. */
+  clientSecret: string
+}
+
+export interface ShopifyTestResult {
+  shopName: string
+  domain: string
+  locations: { id: string; name: string }[]
+  variantCount: number
+}
+
+export interface DownloadProgress {
+  downloadId: string
+  done: number
+  total: number
+}
+
+export type DownloadResult =
+  | { downloadId: string; ok: true; variants: number }
+  | { downloadId: string; ok: false; cancelled: boolean; error: string }
 
 /** The API the preload script exposes as `window.tally`. */
 export interface TallyApi {
   sessions: {
     list(): Promise<SessionSummary[]>
-    create(name: string): Promise<Session>
+    /** `downloadId`: a finished catalog download to attach as the snapshot. */
+    create(name: string, downloadId?: string): Promise<Session>
     open(id: string): Promise<SessionFile>
     /** Moves the session file to the macOS Trash. */
     delete(id: string): Promise<void>
     scan(id: string, code: string): Promise<ScanResult>
     overwrite(id: string, code: string, value: number): Promise<ScanResult>
+    /** Replace the session's snapshot with a finished download; counts are untouched. */
+    applySnapshot(id: string, downloadId: string): Promise<SessionFile>
+  }
+  shopify: {
+    status(): Promise<ShopifyStatus>
+    saveCredentials(input: ShopifyCredentialsInput): Promise<ShopifyStatus>
+    clearCredentials(): Promise<ShopifyStatus>
+    test(): Promise<ShopifyTestResult>
+    setLocation(id: string, name: string): Promise<ShopifyStatus>
+    /** Start downloading the catalog for the chosen location; returns a download id. */
+    startDownload(): Promise<string>
+    cancelDownload(downloadId: string): Promise<void>
+    onProgress(cb: (p: DownloadProgress) => void): () => void
+    onDone(cb: (r: DownloadResult) => void): () => void
   }
   settings: {
     get(): Promise<Settings>

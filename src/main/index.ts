@@ -1,8 +1,12 @@
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
-import { SessionStore } from './sessions'
+import { randomUUID } from 'node:crypto'
+import { app, BrowserWindow, ipcMain, shell, type WebContents } from 'electron'
+import type { DownloadResult, ShopifyCredentialsInput, ShopifyStatus } from '@shared/types'
+import { CredentialStore } from './credentials'
+import { SessionStore, type SnapshotInput } from './sessions'
 import { SettingsStore } from './settings'
+import { normalizeDomain, ShopifyClient, ShopifyError } from './shopify'
 
 app.setName('Tally')
 // Dev/test only: keep scratch runs out of the real Application Support folder.
@@ -14,10 +18,93 @@ const here = fileURLToPath(new URL('.', import.meta.url))
 const userData = app.getPath('userData') // ~/Library/Application Support/Tally
 const sessions = new SessionStore(join(userData, 'sessions'), (path) => shell.trashItem(path))
 const settings = new SettingsStore(join(userData, 'settings.json'))
+const credentials = new CredentialStore(join(userData, 'shopify-credentials.bin'))
+const shopify = new ShopifyClient(
+  async () => {
+    const domain = settings.get().storeDomain
+    const creds = await credentials.get()
+    return domain && creds ? { domain, ...creds } : null
+  },
+  // Dev/test only: point at a local mock Shopify. Ignored in packaged builds.
+  !app.isPackaged ? process.env['TALLY_SHOPIFY_BASE_URL'] : undefined
+)
+
+/** Catalog downloads, kept in memory until a session claims the result. */
+const downloads = new Map<string, { controller: AbortController; result?: SnapshotInput }>()
+
+async function shopifyStatus(): Promise<ShopifyStatus> {
+  const s = settings.get()
+  const creds = await credentials.get()
+  return {
+    domain: s.storeDomain,
+    clientId: creds?.clientId ?? null,
+    hasSecret: Boolean(creds?.clientSecret),
+    locationId: s.locationId,
+    locationName: s.locationName
+  }
+}
+
+async function saveCredentials(input: ShopifyCredentialsInput): Promise<ShopifyStatus> {
+  const domain = normalizeDomain(String(input?.domain ?? ''))
+  const clientId = String(input?.clientId ?? '').trim()
+  const newSecret = String(input?.clientSecret ?? '').trim()
+  const existing = await credentials.get()
+  const clientSecret = newSecret || existing?.clientSecret || ''
+  if (!clientId) throw new ShopifyError('Client ID is required.')
+  if (!clientSecret) throw new ShopifyError('Client secret is required.')
+
+  const prev = settings.get()
+  await credentials.set({ clientId, clientSecret })
+  // A different store means the old location no longer applies.
+  await settings.update(
+    prev.storeDomain === domain ? { storeDomain: domain } : { storeDomain: domain, locationId: null, locationName: null }
+  )
+  shopify.invalidate()
+  return shopifyStatus()
+}
+
+function startDownload(sender: WebContents): string {
+  const locationId = settings.get().locationId
+  if (!locationId) throw new ShopifyError('Choose a Shopify location in Settings first.')
+  const downloadId = randomUUID()
+  const controller = new AbortController()
+  const entry: { controller: AbortController; result?: SnapshotInput } = { controller }
+  downloads.set(downloadId, entry)
+
+  const send = (channel: string, payload: unknown) => {
+    if (!sender.isDestroyed()) sender.send(channel, payload)
+  }
+  const takenAt = new Date().toISOString()
+  shopify
+    .downloadSnapshot(locationId, (done, total) => send('shopify:progress', { downloadId, done, total }), controller.signal)
+    .then((variants) => {
+      entry.result = { variants, takenAt, locationId }
+      send('shopify:done', { downloadId, ok: true, variants: variants.length } satisfies DownloadResult)
+    })
+    .catch((err: unknown) => {
+      downloads.delete(downloadId)
+      const cancelled = controller.signal.aborted
+      const error = cancelled ? 'Cancelled' : err instanceof Error ? err.message : String(err)
+      send('shopify:done', { downloadId, ok: false, cancelled, error } satisfies DownloadResult)
+    })
+  return downloadId
+}
+
+function takeDownload(downloadId: string): SnapshotInput {
+  const entry = downloads.get(downloadId)
+  if (!entry?.result) throw new Error('That Shopify download is not finished or no longer available.')
+  downloads.delete(downloadId)
+  return entry.result
+}
 
 function registerIpc(): void {
   ipcMain.handle('sessions:list', () => sessions.list())
-  ipcMain.handle('sessions:create', (_e, name: string) => sessions.create(String(name ?? '')))
+  ipcMain.handle('sessions:create', (_e, name: string, downloadId?: string) =>
+    sessions.create(String(name ?? ''), downloadId ? takeDownload(String(downloadId)) : undefined)
+  )
+  ipcMain.handle('sessions:applySnapshot', (_e, id: string, downloadId: string) =>
+    sessions.applySnapshot(String(id), takeDownload(String(downloadId)))
+  )
   ipcMain.handle('sessions:delete', (_e, id: string) => sessions.delete(String(id)))
   ipcMain.handle('sessions:open', (_e, id: string) => sessions.get(String(id)))
   ipcMain.handle('sessions:scan', (_e, id: string, code: string) =>
@@ -27,7 +114,41 @@ function registerIpc(): void {
     sessions.overwrite(String(id), String(code), Number(value))
   )
   ipcMain.handle('settings:get', () => settings.get())
-  ipcMain.handle('settings:update', (_e, patch) => settings.update(patch ?? {}))
+  // The renderer may only change scanner preferences here; Shopify settings go
+  // through the shopify:* handlers below.
+  ipcMain.handle('settings:update', (_e, patch) =>
+    settings.update({
+      scannerGapMs: patch?.scannerGapMs,
+      minCodeLength: patch?.minCodeLength,
+      sounds: patch?.sounds
+    })
+  )
+
+  ipcMain.handle('shopify:status', () => shopifyStatus())
+  ipcMain.handle('shopify:saveCredentials', (_e, input: ShopifyCredentialsInput) => saveCredentials(input))
+  ipcMain.handle('shopify:clearCredentials', async () => {
+    await credentials.clear()
+    await settings.update({ locationId: null, locationName: null })
+    shopify.invalidate()
+    return shopifyStatus()
+  })
+  ipcMain.handle('shopify:test', async () => {
+    const result = await shopify.test()
+    // One location (the plan's assumption) is chosen automatically.
+    if (result.locations.length === 1 && !settings.get().locationId) {
+      await settings.update({ locationId: result.locations[0].id, locationName: result.locations[0].name })
+    }
+    return result
+  })
+  ipcMain.handle('shopify:setLocation', async (_e, id: string, name: string) => {
+    await settings.update({ locationId: String(id), locationName: String(name) })
+    return shopifyStatus()
+  })
+  ipcMain.handle('shopify:startDownload', (e) => startDownload(e.sender))
+  ipcMain.handle('shopify:cancelDownload', (_e, downloadId: string) => {
+    downloads.get(String(downloadId))?.controller.abort()
+    downloads.delete(String(downloadId))
+  })
 }
 
 function createWindow(): void {

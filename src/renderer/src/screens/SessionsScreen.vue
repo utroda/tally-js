@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import type { SessionSummary } from '@shared/types'
+import type { SessionSummary, ShopifyStatus } from '@shared/types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { errorMessage } from '../errors'
 import { go } from '../router'
 import { fmtDate, fmtNumber, fmtTime } from '../format'
 
 const sessions = ref<SessionSummary[]>([])
+const shopify = ref<ShopifyStatus | null>(null)
 const loading = ref(true)
 const error = ref<string | null>(null)
 
@@ -14,7 +16,7 @@ async function load(): Promise<void> {
     sessions.value = await window.tally.sessions.list()
     error.value = null
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = errorMessage(e)
   } finally {
     loading.value = false
   }
@@ -25,6 +27,7 @@ const menuFor = ref<string | null>(null)
 const closeMenu = () => (menuFor.value = null)
 onMounted(() => {
   void load()
+  void window.tally.shopify.status().then((s) => (shopify.value = s))
   window.addEventListener('click', closeMenu)
 })
 onBeforeUnmount(() => window.removeEventListener('click', closeMenu))
@@ -53,7 +56,7 @@ async function confirmDelete(): Promise<void> {
     deleting.value = null
     await load()
   } catch (e) {
-    deleteError.value = e instanceof Error ? e.message : String(e)
+    deleteError.value = errorMessage(e)
   } finally {
     deleteBusy.value = false
   }
@@ -61,7 +64,7 @@ async function confirmDelete(): Promise<void> {
 
 function deleteMessage(s: SessionSummary): string {
   const units = `${fmtNumber(s.units)} ${s.units === 1 ? 'unit' : 'units'}`
-  const codes = `${fmtNumber(s.variants + s.unknown)} ${s.variants + s.unknown === 1 ? 'code' : 'codes'}`
+  const codes = `${fmtNumber(s.codes)} ${s.codes === 1 ? 'code' : 'codes'}`
   return `${units} across ${codes}, started ${fmtDate(s.createdAt)}. The file moves to the Trash, so you can restore it from there.`
 }
 
@@ -78,8 +81,10 @@ function detail(s: SessionSummary): string {
     <header class="app-header">
       <span class="brand">Tally</span>
       <span class="status">
-        <span class="dot" />
-        Shopify not connected yet
+        <template v-if="shopify?.domain && shopify.clientId">
+          <span class="dot on" />{{ shopify.domain }}<template v-if="shopify.locationName"> · {{ shopify.locationName }}</template>
+        </template>
+        <template v-else><span class="dot" />Shopify not set up</template>
       </span>
       <button type="button" class="btn btn-sm" @click="go({ name: 'settings', back: { name: 'sessions' } })">Settings</button>
     </header>
@@ -119,8 +124,12 @@ function detail(s: SessionSummary): string {
             <span class="stat-value">{{ fmtNumber(s.units) }}</span>
             <span class="stat-label">units</span>
           </span>
-          <span class="stat stat-wide">
-            <span class="stat-value">{{ fmtNumber(s.variants + s.unknown) }}</span>
+          <span v-if="s.mismatched !== null" class="stat stat-wide">
+            <span class="stat-value" :class="{ bad: s.mismatched > 0 }">{{ fmtNumber(s.mismatched) }}</span>
+            <span class="stat-label">mismatched</span>
+          </span>
+          <span v-else class="stat stat-wide">
+            <span class="stat-value">{{ fmtNumber(s.codes) }}</span>
             <span class="stat-label">codes</span>
           </span>
           <button type="button" class="btn" @click.stop="go({ name: 'scan', sessionId: s.id })">Continue</button>
@@ -184,6 +193,12 @@ function detail(s: SessionSummary): string {
   height: 8px;
   border-radius: 4px;
   background: var(--faint);
+}
+.dot.on {
+  background: var(--found);
+}
+.stat-value.bad {
+  color: var(--short);
 }
 main {
   flex: 1;

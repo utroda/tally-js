@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { DEFAULT_SETTINGS, type Settings } from '@shared/types'
+import { DEFAULT_SETTINGS, type Settings, type ShopifyStatus, type ShopifyTestResult } from '@shared/types'
 import { useScanner } from '../composables/useScanner'
-import StubNotice from '../components/StubNotice.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { errorMessage } from '../errors'
+import { fmtNumber } from '../format'
 import { go, type Route } from '../router'
 
 const props = defineProps<{ back: Route }>()
@@ -12,15 +14,63 @@ const gapInput = ref(String(DEFAULT_SETTINGS.scannerGapMs))
 const saveError = ref<string | null>(null)
 const savedNote = ref<string | null>(null)
 
-// --- Shopify (stub until Milestone 3). Nothing typed here is saved. ---
+// --- Shopify ---
+const status = ref<ShopifyStatus | null>(null)
 const domain = ref('')
 const clientId = ref('')
 const clientSecret = ref('')
-const shopifyNotice = ref<string | null>(null)
+const testing = ref(false)
+const testResult = ref<ShopifyTestResult | null>(null)
+const testError = ref<string | null>(null)
+const confirmRemove = ref(false)
 
-function testConnection(): void {
-  shopifyNotice.value =
-    "Shopify connection isn't built yet (Milestone 3). Nothing in this section is saved."
+async function runTest(): Promise<void> {
+  testing.value = true
+  testError.value = null
+  try {
+    testResult.value = await window.tally.shopify.test()
+    status.value = await window.tally.shopify.status()
+  } catch (e) {
+    testResult.value = null
+    testError.value = errorMessage(e)
+  } finally {
+    testing.value = false
+  }
+}
+
+async function saveAndTest(): Promise<void> {
+  testing.value = true
+  testError.value = null
+  testResult.value = null
+  try {
+    status.value = await window.tally.shopify.saveCredentials({
+      domain: domain.value,
+      clientId: clientId.value,
+      clientSecret: clientSecret.value
+    })
+    clientSecret.value = ''
+    domain.value = status.value.domain ?? domain.value
+  } catch (e) {
+    testError.value = errorMessage(e)
+    testing.value = false
+    return
+  }
+  await runTest()
+}
+
+async function chooseLocation(e: Event): Promise<void> {
+  const id = (e.target as HTMLSelectElement).value
+  const loc = testResult.value?.locations.find((l) => l.id === id)
+  if (loc) status.value = await window.tally.shopify.setLocation(loc.id, loc.name)
+}
+
+async function removeKeys(): Promise<void> {
+  confirmRemove.value = false
+  status.value = await window.tally.shopify.clearCredentials()
+  clientId.value = ''
+  clientSecret.value = ''
+  testResult.value = null
+  testError.value = null
 }
 
 // --- Scanner (real) ---
@@ -34,6 +84,11 @@ const { windowFocused, setTiming } = useScanner({
 })
 
 onMounted(async () => {
+  status.value = await window.tally.shopify.status()
+  domain.value = status.value.domain ?? ''
+  clientId.value = status.value.clientId ?? ''
+  if (status.value.domain && status.value.clientId && status.value.hasSecret) void runTest()
+
   settings.value = await window.tally.settings.get()
   gapInput.value = String(settings.value.scannerGapMs)
   setTiming(settings.value.scannerGapMs, settings.value.minCodeLength)
@@ -47,7 +102,7 @@ async function save(patch: Partial<Settings>, note: string): Promise<void> {
     gapInput.value = String(settings.value.scannerGapMs)
     savedNote.value = note
   } catch (e) {
-    saveError.value = e instanceof Error ? e.message : String(e)
+    saveError.value = errorMessage(e)
   }
 }
 
@@ -77,36 +132,58 @@ function toggleSounds(e: Event): void {
     </header>
 
     <main>
-      <section class="card panel">
+      <form class="card panel" @submit.prevent="saveAndTest">
         <div>
           <h2>Shopify connection</h2>
           <p class="lede">From your app in Shopify's Dev Dashboard. Read-only: products, inventory, locations.</p>
         </div>
-        <span class="pill soon">Not connected yet: arrives in Milestone 3</span>
         <div class="field">
           <label for="domain" class="field-label">Store domain</label>
           <input id="domain" v-model="domain" class="text-input" placeholder="your-store.myshopify.com" autocomplete="off" spellcheck="false" />
         </div>
         <div class="field">
           <label for="cid" class="field-label">Client ID</label>
-          <input id="cid" v-model="clientId" class="text-input" placeholder="Paste client ID" autocomplete="off" spellcheck="false" />
+          <input id="cid" v-model="clientId" class="text-input mono-input" placeholder="Paste client ID" autocomplete="off" spellcheck="false" />
         </div>
         <div class="field">
           <label for="secret" class="field-label">Client secret</label>
-          <input id="secret" v-model="clientSecret" type="password" class="text-input" placeholder="Paste client secret" autocomplete="off" />
-          <span class="hint">Will be stored in this Mac's Keychain. Never leaves this computer except to Shopify.</span>
+          <input
+            id="secret"
+            v-model="clientSecret"
+            type="password"
+            class="text-input"
+            :placeholder="status?.hasSecret ? 'Saved in Keychain. Leave blank to keep it' : 'Paste client secret'"
+            autocomplete="off"
+          />
+          <span class="hint">Stored in this Mac's Keychain. Never leaves this computer except to Shopify.</span>
         </div>
         <div class="field">
           <label for="loc" class="field-label">Location</label>
-          <select id="loc" class="text-input" disabled>
-            <option>Available after connecting</option>
+          <select
+            id="loc"
+            class="text-input"
+            :disabled="!testResult || testResult.locations.length === 0"
+            :value="status?.locationId ?? ''"
+            @change="chooseLocation"
+          >
+            <option v-if="!testResult" value="">{{ status?.locationName ?? 'Available after connecting' }}</option>
+            <option v-else-if="!status?.locationId" value="" disabled>Choose a location</option>
+            <option v-for="l in testResult?.locations ?? []" :key="l.id" :value="l.id">{{ l.name }}</option>
           </select>
         </div>
         <div class="row">
-          <button type="button" class="btn btn-lg" @click="testConnection">Test connection</button>
+          <button type="submit" class="btn btn-lg" :disabled="testing || !domain || !clientId">
+            {{ testing ? 'Connecting…' : 'Save & test connection' }}
+          </button>
+          <span v-if="testResult" class="connected" role="status">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M5 12l5 5L20 7" /></svg>
+            Connected to {{ testResult.shopName }} · {{ fmtNumber(testResult.variantCount) }} variants
+          </span>
         </div>
-        <StubNotice v-if="shopifyNotice" :message="shopifyNotice" @dismiss="shopifyNotice = null" />
-      </section>
+        <p v-if="testError" class="error" role="alert">{{ testError }}</p>
+        <p v-if="testResult && !status?.locationId" class="error" role="alert">Choose the location you're counting.</p>
+        <button v-if="status?.clientId" type="button" class="link-btn remove" @click="confirmRemove = true">Remove saved keys</button>
+      </form>
 
       <section class="card panel">
         <div>
@@ -151,6 +228,16 @@ function toggleSounds(e: Event): void {
         <p v-else-if="savedNote" class="saved" role="status">{{ savedNote }}</p>
       </section>
     </main>
+
+    <ConfirmDialog
+      v-if="confirmRemove"
+      title="Remove Shopify keys?"
+      message="Deletes the client ID and secret from this Mac. Existing counts keep their downloaded Shopify numbers."
+      confirm-label="Remove keys"
+      danger
+      @cancel="confirmRemove = false"
+      @confirm="removeKeys"
+    />
   </div>
 </template>
 
@@ -195,10 +282,21 @@ h2 {
   font-size: 14px;
   color: var(--muted);
 }
-.soon {
+.connected {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--found);
+}
+.mono-input {
+  font-family: var(--font-mono);
+  font-size: 14px;
+}
+.remove {
   align-self: flex-start;
-  background: var(--neutral-bg);
-  color: var(--muted);
+  font-size: 13px;
 }
 .field {
   display: flex;

@@ -2,7 +2,7 @@
 
 A Mac desktop app for inventory counts: scan barcodes, see the matching Shopify product, and export an Excel file that flags counts that don't match Shopify's on-hand.
 
-> **Status:** mid-rewrite from the original CLI to Electron + Vue 3. See [`docs/PLAN.md`](docs/PLAN.md) for the plan and milestones and [`docs/mockups/`](docs/mockups/) for the screen designs. Shopify lookup, Review and Excel export are not built yet.
+> **Status:** mid-rewrite from the original CLI to Electron + Vue 3. See [`docs/PLAN.md`](docs/PLAN.md) for the plan and milestones and [`docs/mockups/`](docs/mockups/) for the screen designs. Scanning, Shopify lookup and Review work; Excel export and sounds are not built yet.
 
 This was born out of my need to speed up year-end inventory at a retail store.
 
@@ -11,6 +11,13 @@ This was born out of my need to speed up year-end inventory at a retail store.
 - macOS
 - Node.js 22.12+ (pinned with [Volta](https://volta.sh) in `package.json`)
 - A barcode scanner in keyboard mode that sends Enter after each code (default for the Symbol LS2208). No `sudo` or Input Monitoring permission needed.
+
+## Shopify setup
+
+1. In Shopify's **Dev Dashboard**, create an app in the same organization as the store, with the read-only scopes `read_products`, `read_inventory` and `read_locations`, and install it on the store.
+2. In Tally, open **Settings**, enter the store domain, client ID and client secret, and click **Save & test connection**. Pick the location if the store has more than one.
+
+The client ID and secret are encrypted with the macOS Keychain (Electron `safeStorage`) and only sent to `*.myshopify.com`. Tally never writes to Shopify.
 
 ## Development
 
@@ -27,6 +34,8 @@ Counts are saved one JSON file per count in `~/Library/Application Support/Tally
 ```sh
 TALLY_USER_DATA=/tmp/tally-dev npm run dev
 ```
+
+`TALLY_SHOPIFY_BASE_URL=http://127.0.0.1:4599` sends Shopify requests to a local mock instead. Both variables are ignored in packaged builds.
 
 ## Layout
 
