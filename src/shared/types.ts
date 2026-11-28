@@ -13,12 +13,16 @@ export interface Session {
 /** One Shopify variant, copied at count start or on refresh. */
 export interface SnapshotVariant {
   variantId: string
+  /** Missing in snapshots downloaded before row sync existed. */
+  productId?: string
   sku: string | null
   barcode: string | null
   productTitle: string
   variantTitle: string
   imageUrl: string | null
   onHand: number
+  /** Set when this one variant was re-synced after the snapshot was taken. */
+  syncedAt?: string
 }
 
 /** Running total for one scanned code. Derived from scan events. */
@@ -131,6 +135,8 @@ export interface TallyApi {
     overwrite(id: string, code: string, value: number): Promise<ScanResult>
     /** Replace the session's snapshot with a finished download; counts are untouched. */
     applySnapshot(id: string, downloadId: string): Promise<SessionFile>
+    /** Re-read one variant's on-hand from Shopify and update it in the snapshot. */
+    syncVariant(id: string, variantId: string): Promise<SessionFile>
   }
   shopify: {
     status(): Promise<ShopifyStatus>

@@ -105,6 +105,18 @@ export class SessionStore {
     return db.data
   }
 
+  /** Replace one variant in the snapshot, e.g. after a single-row sync. */
+  async updateVariant(id: string, variant: SnapshotVariant): Promise<SessionFile> {
+    const db = await this.db(id)
+    const i = db.data.snapshot.findIndex((v) => v.variantId === variant.variantId)
+    if (i === -1) throw new Error('That variant is not in this count’s Shopify snapshot.')
+    db.data.snapshot[i] = variant
+    // SKU/barcode may have changed in Shopify too.
+    this.indexes.delete(id)
+    await db.write()
+    return db.data
+  }
+
   /** Move a session's file to the Trash. It can be restored from there. */
   async delete(id: string): Promise<void> {
     if (!ID_PATTERN.test(id)) throw new Error(`Invalid session id: ${id}`)

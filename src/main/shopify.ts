@@ -303,18 +303,7 @@ export class ShopifyClient {
       }
       lastCost = pageSize * 10
 
-      for (const n of page.productVariants.nodes) {
-        const qty = n.inventoryItem?.inventoryLevel?.quantities?.find((q) => q.name === 'on_hand')
-        variants.push({
-          variantId: n.id,
-          sku: n.sku || null,
-          barcode: n.barcode || null,
-          productTitle: n.product.title,
-          variantTitle: n.title,
-          imageUrl: n.product.featuredMedia?.preview?.image?.url ?? null,
-          onHand: qty?.quantity ?? 0
-        })
-      }
+      for (const n of page.productVariants.nodes) variants.push(toSnapshotVariant(n))
       if (variants.length > total) total = variants.length
       onProgress(variants.length, total)
 
@@ -324,41 +313,73 @@ export class ShopifyClient {
     onProgress(variants.length, variants.length)
     return variants
   }
+
+  /** Re-read one variant (e.g. after fixing its on-hand in Shopify admin). */
+  async fetchVariant(variantId: string, locationId: string): Promise<SnapshotVariant> {
+    const data = await this.graphql<{ productVariant: VariantNode | null }>(VARIANT_QUERY, { id: variantId, locationId })
+    if (!data.productVariant) throw new ShopifyError('This variant no longer exists in Shopify.')
+    return { ...toSnapshotVariant(data.productVariant), syncedAt: new Date().toISOString() }
+  }
+}
+
+function toSnapshotVariant(n: VariantNode): SnapshotVariant {
+  const qty = n.inventoryItem?.inventoryLevel?.quantities?.find((q) => q.name === 'on_hand')
+  return {
+    variantId: n.id,
+    productId: n.product.id,
+    sku: n.sku || null,
+    barcode: n.barcode || null,
+    productTitle: n.product.title,
+    variantTitle: n.title,
+    imageUrl: n.product.featuredMedia?.preview?.image?.url ?? null,
+    onHand: qty?.quantity ?? 0
+  }
+}
+
+interface VariantNode {
+  id: string
+  sku: string | null
+  barcode: string | null
+  title: string
+  product: { id: string; title: string; featuredMedia: { preview: { image: { url: string } | null } | null } | null }
+  inventoryItem: {
+    inventoryLevel: { quantities: { name: string; quantity: number }[] } | null
+  } | null
 }
 
 interface VariantPage {
   productVariants: {
     pageInfo: { hasNextPage: boolean; endCursor: string | null }
-    nodes: {
-      id: string
-      sku: string | null
-      barcode: string | null
-      title: string
-      product: { title: string; featuredMedia: { preview: { image: { url: string } | null } | null } | null }
-      inventoryItem: {
-        inventoryLevel: { quantities: { name: string; quantity: number }[] } | null
-      } | null
-    }[]
+    nodes: VariantNode[]
   }
 }
+
+/** Fields Tally reads for each variant; shared by the full download and single-row sync. */
+const VARIANT_FIELDS = `
+  id
+  sku
+  barcode
+  title
+  product {
+    id
+    title
+    featuredMedia { preview { image { url(transform: { maxWidth: 160 }) } } }
+  }
+  inventoryItem {
+    inventoryLevel(locationId: $locationId) {
+      quantities(names: ["on_hand"]) { name quantity }
+    }
+  }`
 
 const VARIANTS_QUERY = `query TallyVariants($first: Int!, $after: String, $locationId: ID!) {
   productVariants(first: $first, after: $after, sortKey: ID) {
     pageInfo { hasNextPage endCursor }
-    nodes {
-      id
-      sku
-      barcode
-      title
-      product {
-        title
-        featuredMedia { preview { image { url(transform: { maxWidth: 160 }) } } }
-      }
-      inventoryItem {
-        inventoryLevel(locationId: $locationId) {
-          quantities(names: ["on_hand"]) { name quantity }
-        }
-      }
+    nodes {${VARIANT_FIELDS}
     }
+  }
+}`
+
+const VARIANT_QUERY = `query TallyVariant($id: ID!, $locationId: ID!) {
+  productVariant(id: $id) {${VARIANT_FIELDS}
   }
 }`

@@ -102,6 +102,13 @@ function registerIpc(): void {
   ipcMain.handle('sessions:create', (_e, name: string, downloadId?: string) =>
     sessions.create(String(name ?? ''), downloadId ? takeDownload(String(downloadId)) : undefined)
   )
+  ipcMain.handle('sessions:syncVariant', async (_e, id: string, variantId: string) => {
+    const file = await sessions.get(String(id))
+    const locationId = file.session.locationId ?? settings.get().locationId
+    if (!locationId) throw new ShopifyError('This count has no Shopify location.')
+    const variant = await shopify.fetchVariant(String(variantId), locationId)
+    return sessions.updateVariant(String(id), variant)
+  })
   ipcMain.handle('sessions:applySnapshot', (_e, id: string, downloadId: string) =>
     sessions.applySnapshot(String(id), takeDownload(String(downloadId)))
   )
@@ -151,6 +158,15 @@ function registerIpc(): void {
   })
 }
 
+function isShopifyAdminUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw)
+    return u.protocol === 'https:' && (u.hostname === 'admin.shopify.com' || u.hostname.endsWith('.myshopify.com'))
+  } catch {
+    return false
+  }
+}
+
 function createWindow(): void {
   const win = new BrowserWindow({
     width: 1280,
@@ -172,8 +188,9 @@ function createWindow(): void {
   win.once('ready-to-show', () => win.show())
 
   // The renderer never navigates or opens windows; send external links to the browser.
+  // Links (e.g. Review → Shopify admin) open in the browser, and only to Shopify.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) void shell.openExternal(url)
+    if (isShopifyAdminUrl(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   win.webContents.on('will-navigate', (e) => e.preventDefault())

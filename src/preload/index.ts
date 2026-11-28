@@ -15,7 +15,8 @@ const api: TallyApi = {
     delete: (id) => ipcRenderer.invoke('sessions:delete', id),
     scan: (id, code) => ipcRenderer.invoke('sessions:scan', id, code),
     overwrite: (id, code, value) => ipcRenderer.invoke('sessions:overwrite', id, code, value),
-    applySnapshot: (id, downloadId) => ipcRenderer.invoke('sessions:applySnapshot', id, downloadId)
+    applySnapshot: (id, downloadId) => ipcRenderer.invoke('sessions:applySnapshot', id, downloadId),
+    syncVariant: (id, variantId) => ipcRenderer.invoke('sessions:syncVariant', id, variantId)
   },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),

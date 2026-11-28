@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import type { SessionFile } from '@shared/types'
+import type { SessionFile, ShopifyStatus } from '@shared/types'
+import { variantAdminUrl } from '@shared/adminUrl'
 import { buildReviewRows, STATUS_LABEL, type ReviewRow, type Status } from '@shared/status'
 import StubNotice from '../components/StubNotice.vue'
 import { useCatalogDownload } from '../composables/useCatalogDownload'
@@ -15,7 +16,10 @@ const loadError = ref<string | null>(null)
 const search = ref('')
 const notice = ref<string | null>(null)
 
+const shopify = ref<ShopifyStatus | null>(null)
+
 onMounted(async () => {
+  void window.tally.shopify.status().then((s) => (shopify.value = s))
   try {
     file.value = await window.tally.sessions.open(props.sessionId)
   } catch (e) {
@@ -35,6 +39,11 @@ const TABS: { id: Tab; label: string; tone: string; match: (s: Status) => boolea
 ]
 const tab = ref<Tab>('all')
 
+// Rows synced on this tab stay in view even if they now match, so they don't
+// vanish from "Mismatched" the moment they're fixed. Cleared on tab change.
+const keepVisible = ref(new Set<string>())
+watch(tab, () => (keepVisible.value = new Set()))
+
 const tabCounts = computed(() =>
   Object.fromEntries(TABS.map((t) => [t.id, rows.value.filter((r) => t.match(r.status)).length]))
 )
@@ -43,7 +52,7 @@ const visibleRows = computed(() => {
   const t = TABS.find((x) => x.id === tab.value)!
   const q = search.value.trim().toLowerCase()
   return rows.value.filter((r) => {
-    if (!t.match(r.status)) return false
+    if (!t.match(r.status) && !keepVisible.value.has(r.key)) return false
     if (!q) return true
     const v = r.variant
     return [v?.productTitle, v?.variantTitle, v?.sku, v?.barcode, ...r.codes]
@@ -63,6 +72,35 @@ const totals = computed(() => {
 })
 
 const hasSnapshot = computed(() => Boolean(file.value?.session.snapshotAt))
+
+// --- Fix in Shopify + per-row sync (over / short / not counted) ---
+const FIXABLE: Status[] = ['over', 'short', 'not-counted']
+const isFixable = (r: ReviewRow) => r.variant !== null && FIXABLE.includes(r.status)
+
+function adminUrl(r: ReviewRow): string | null {
+  return r.variant && shopify.value?.domain ? variantAdminUrl(shopify.value.domain, r.variant) : null
+}
+
+const syncing = ref(new Set<string>())
+const rowErrors = ref(new Map<string, string>())
+
+async function syncRow(r: ReviewRow): Promise<void> {
+  if (!r.variant || syncing.value.has(r.key)) return
+  syncing.value = new Set(syncing.value).add(r.key)
+  const errors = new Map(rowErrors.value)
+  errors.delete(r.key)
+  rowErrors.value = errors
+  try {
+    file.value = await window.tally.sessions.syncVariant(props.sessionId, r.variant.variantId)
+    keepVisible.value = new Set(keepVisible.value).add(r.key)
+  } catch (e) {
+    rowErrors.value = new Map(rowErrors.value).set(r.key, errorMessage(e))
+  } finally {
+    const next = new Set(syncing.value)
+    next.delete(r.key)
+    syncing.value = next
+  }
+}
 
 function exportExcel(): void {
   notice.value = "Excel export isn't built yet (Milestone 5). Your counts are saved and will export once it is."
@@ -151,6 +189,7 @@ watch(refresh.state, async (s) => {
               <th class="num">On-hand</th>
               <th class="num">Diff</th>
               <th>Status</th>
+              <th class="sync-col"><span class="sr-only">Sync</span></th>
             </tr>
           </thead>
           <tbody>
@@ -161,7 +200,21 @@ watch(refresh.state, async (s) => {
               </td>
               <td>
                 <template v-if="r.variant">
-                  <span class="product">{{ r.variant.productTitle }}</span>
+                  <a
+                    v-if="isFixable(r) && adminUrl(r)"
+                    :href="adminUrl(r)!"
+                    target="_blank"
+                    rel="noopener"
+                    class="product product-link"
+                    :title="`Open in Shopify admin to fix on-hand`"
+                  >
+                    {{ r.variant.productTitle }}
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                      <path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+                    </svg>
+                    <span class="sr-only">(opens Shopify admin)</span>
+                  </a>
+                  <span v-else class="product">{{ r.variant.productTitle }}</span>
                   <span v-if="r.variant.variantTitle !== 'Default Title'" class="variant">{{ r.variant.variantTitle }}</span>
                 </template>
                 <template v-else-if="r.status === 'duplicate'">
@@ -178,10 +231,31 @@ watch(refresh.state, async (s) => {
               <td class="num strong">{{ fmtNumber(r.counted) }}</td>
               <td class="num muted">{{ r.onHand === null ? '—' : fmtNumber(r.onHand) }}</td>
               <td class="num diff">{{ r.diff === null ? '—' : fmtDiff(r.diff) }}</td>
-              <td><span class="pill status">{{ STATUS_LABEL[r.status] }}</span></td>
+              <td>
+                <span class="pill status">{{ STATUS_LABEL[r.status] }}</span>
+                <span v-if="r.variant?.syncedAt" class="synced">synced {{ fmtTime(r.variant.syncedAt) }}</span>
+                <span v-if="rowErrors.get(r.key)" class="row-error" role="alert">{{ rowErrors.get(r.key) }}</span>
+              </td>
+              <td class="sync-col">
+                <button
+                  v-if="isFixable(r) || (r.variant && keepVisible.has(r.key))"
+                  type="button"
+                  class="sync-btn"
+                  :class="{ spinning: syncing.has(r.key) }"
+                  :disabled="syncing.has(r.key)"
+                  :aria-label="`Sync ${r.variant?.productTitle} from Shopify`"
+                  title="Re-read this item's on-hand from Shopify"
+                  @click="syncRow(r)"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" aria-hidden="true">
+                    <path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9" /><path d="M18.5 3v4.5H14M5.5 21v-4.5H10" />
+                  </svg>
+                  <span>{{ syncing.has(r.key) ? 'Syncing' : 'Sync' }}</span>
+                </button>
+              </td>
             </tr>
             <tr v-if="visibleRows.length === 0">
-              <td colspan="8" class="empty">
+              <td colspan="9" class="empty">
                 {{ search ? 'Nothing matches your search.' : 'Nothing in this list.' }}
               </td>
             </tr>
@@ -394,6 +468,59 @@ td {
 }
 .st-duplicate td {
   background: var(--surface-alt);
+}
+.product-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  text-decoration: none;
+}
+.product-link:hover {
+  text-decoration: underline;
+}
+.synced {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.row-error {
+  display: block;
+  margin-top: 4px;
+  max-width: 260px;
+  font-size: 12px;
+  color: var(--short);
+}
+.sync-col {
+  width: 96px;
+  text-align: right;
+}
+.sync-btn {
+  height: 36px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sync-btn:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+.sync-btn.spinning svg {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .empty {
   padding: 48px 12px;
