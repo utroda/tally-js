@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { SessionFile, ShopifyStatus } from '@shared/types'
 import { variantAdminUrl } from '@shared/adminUrl'
 import { buildReviewRows, STATUS_LABEL, type ReviewRow, type Status } from '@shared/status'
@@ -39,10 +39,63 @@ const TABS: { id: Tab; label: string; tone: string; match: (s: Status) => boolea
 ]
 const tab = ref<Tab>('all')
 
-// Rows synced on this tab stay in view even if they now match, so they don't
-// vanish from "Mismatched" the moment they're fixed. Cleared on tab change.
-const keepVisible = ref(new Set<string>())
-watch(tab, () => (keepVisible.value = new Set()))
+// After a sync the row flashes, then, if it no longer belongs on this tab
+// (e.g. now a Match on "Mismatched"), collapses out instead of vanishing.
+// `lingering` keeps it rendered through the animation.
+const FLASH_MS = 900
+const COLLAPSE_MS = 320
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+const lingering = ref(new Set<string>())
+const flashing = ref(new Set<string>())
+const collapsing = ref(new Set<string>())
+const timers = new Set<ReturnType<typeof setTimeout>>()
+
+function later(ms: number, fn: () => void): void {
+  const t = setTimeout(() => {
+    timers.delete(t)
+    fn()
+  }, ms)
+  timers.add(t)
+}
+const withKey = (set: Set<string>, key: string) => new Set(set).add(key)
+function withoutKey(set: Set<string>, key: string): Set<string> {
+  const next = new Set(set)
+  next.delete(key)
+  return next
+}
+
+function resetAnimations(): void {
+  for (const t of timers) clearTimeout(t)
+  timers.clear()
+  lingering.value = new Set()
+  flashing.value = new Set()
+  collapsing.value = new Set()
+}
+watch(tab, resetAnimations)
+onBeforeUnmount(resetAnimations)
+
+/** Called once a row's new Shopify numbers are in `file`. */
+function animateSynced(key: string): void {
+  const belongs = () => {
+    const row = rows.value.find((r) => r.key === key)
+    return row ? TABS.find((t) => t.id === tab.value)!.match(row.status) : false
+  }
+  if (reducedMotion) return // the row simply re-filters
+  lingering.value = withKey(lingering.value, key)
+  flashing.value = withKey(flashing.value, key)
+  later(FLASH_MS, () => {
+    flashing.value = withoutKey(flashing.value, key)
+    if (belongs()) {
+      lingering.value = withoutKey(lingering.value, key)
+      return
+    }
+    collapsing.value = withKey(collapsing.value, key)
+    later(COLLAPSE_MS, () => {
+      collapsing.value = withoutKey(collapsing.value, key)
+      lingering.value = withoutKey(lingering.value, key)
+    })
+  })
+}
 
 const tabCounts = computed(() =>
   Object.fromEntries(TABS.map((t) => [t.id, rows.value.filter((r) => t.match(r.status)).length]))
@@ -52,7 +105,7 @@ const visibleRows = computed(() => {
   const t = TABS.find((x) => x.id === tab.value)!
   const q = search.value.trim().toLowerCase()
   return rows.value.filter((r) => {
-    if (!t.match(r.status) && !keepVisible.value.has(r.key)) return false
+    if (!t.match(r.status) && !lingering.value.has(r.key)) return false
     if (!q) return true
     const v = r.variant
     return [v?.productTitle, v?.variantTitle, v?.sku, v?.barcode, ...r.codes]
@@ -91,8 +144,11 @@ async function syncRow(r: ReviewRow): Promise<void> {
   errors.delete(r.key)
   rowErrors.value = errors
   try {
+    // Hold the row on screen before swapping in the new numbers, so it can't
+    // disappear before the flash starts.
+    if (!reducedMotion) lingering.value = withKey(lingering.value, r.key)
     file.value = await window.tally.sessions.syncVariant(props.sessionId, r.variant.variantId)
-    keepVisible.value = new Set(keepVisible.value).add(r.key)
+    animateSynced(r.key)
   } catch (e) {
     rowErrors.value = new Map(rowErrors.value).set(r.key, errorMessage(e))
   } finally {
@@ -193,12 +249,20 @@ watch(refresh.state, async (s) => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="r in visibleRows" :key="r.key" :class="`st-${r.status}`">
+            <tr
+              v-for="r in visibleRows"
+              :key="r.key"
+              :class="[`st-${r.status}`, { flashing: flashing.has(r.key), collapsing: collapsing.has(r.key) }]"
+              :aria-hidden="collapsing.has(r.key) || undefined"
+            >
               <td>
+                <div class="cell">
                 <img v-if="r.variant?.imageUrl" :src="r.variant.imageUrl" alt="" class="thumb" loading="lazy" />
                 <span v-else class="thumb" aria-hidden="true" />
+                </div>
               </td>
               <td>
+                <div class="cell">
                 <template v-if="r.variant">
                   <a
                     v-if="isFixable(r) && adminUrl(r)"
@@ -225,20 +289,24 @@ watch(refresh.state, async (s) => {
                   <span class="product">Not in Shopify</span>
                   <span class="variant">Unknown code</span>
                 </template>
+                </div>
               </td>
-              <td class="mono code">{{ r.variant?.sku ?? '—' }}</td>
-              <td class="mono code muted">{{ r.variant ? (r.variant.barcode ?? '—') : (r.codes[0] ?? '—') }}</td>
-              <td class="num strong">{{ fmtNumber(r.counted) }}</td>
-              <td class="num muted">{{ r.onHand === null ? '—' : fmtNumber(r.onHand) }}</td>
-              <td class="num diff">{{ r.diff === null ? '—' : fmtDiff(r.diff) }}</td>
+              <td class="mono code"><div class="cell">{{ r.variant?.sku ?? '—' }}</div></td>
+              <td class="mono code muted"><div class="cell">{{ r.variant ? (r.variant.barcode ?? '—') : (r.codes[0] ?? '—') }}</div></td>
+              <td class="num strong"><div class="cell">{{ fmtNumber(r.counted) }}</div></td>
+              <td class="num muted"><div class="cell">{{ r.onHand === null ? '—' : fmtNumber(r.onHand) }}</div></td>
+              <td class="num diff"><div class="cell">{{ r.diff === null ? '—' : fmtDiff(r.diff) }}</div></td>
               <td>
+                <div class="cell">
                 <span class="pill status">{{ STATUS_LABEL[r.status] }}</span>
                 <span v-if="r.variant?.syncedAt" class="synced">synced {{ fmtTime(r.variant.syncedAt) }}</span>
                 <span v-if="rowErrors.get(r.key)" class="row-error" role="alert">{{ rowErrors.get(r.key) }}</span>
+                </div>
               </td>
               <td class="sync-col">
+                <div class="cell">
                 <button
-                  v-if="isFixable(r) || (r.variant && keepVisible.has(r.key))"
+                  v-if="isFixable(r) || (r.variant && lingering.has(r.key))"
                   type="button"
                   class="sync-btn"
                   :class="{ spinning: syncing.has(r.key) }"
@@ -252,6 +320,7 @@ watch(refresh.state, async (s) => {
                   </svg>
                   <span>{{ syncing.has(r.key) ? 'Syncing' : 'Sync' }}</span>
                 </button>
+                </div>
               </td>
             </tr>
             <tr v-if="visibleRows.length === 0">
@@ -520,6 +589,46 @@ td {
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+/* Sync feedback: flash, then collapse rows that left this tab. */
+.cell {
+  max-height: 200px;
+  transition:
+    max-height 0.32s ease,
+    opacity 0.22s ease;
+}
+td {
+  transition:
+    padding 0.32s ease,
+    border-color 0.32s ease;
+}
+tr.flashing td {
+  animation: synced-flash 0.9s ease-out;
+}
+@keyframes synced-flash {
+  0%,
+  35% {
+    background: var(--found-bg);
+  }
+}
+tr.collapsing td {
+  padding-top: 0;
+  padding-bottom: 0;
+  border-bottom-color: transparent;
+}
+tr.collapsing .cell {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cell,
+  td {
+    transition: none;
+  }
+  tr.flashing td {
+    animation: none;
   }
 }
 .empty {
