@@ -27,6 +27,41 @@ export function normalizeDomain(input: string): string {
 
 export class ShopifyError extends Error {}
 
+/**
+ * Turn a failed token response into a message that says what Shopify actually
+ * reported. Shopify's OAuth errors look like {"error": "...", "error_description": "..."}.
+ * The response never contains our secret, so it is safe to show.
+ */
+export function describeTokenError(status: number, body: string, domain: string): string {
+  let code = ''
+  let description = ''
+  try {
+    const j = JSON.parse(body) as { error?: unknown; error_description?: unknown; errors?: unknown }
+    code = typeof j.error === 'string' ? j.error : ''
+    description =
+      typeof j.error_description === 'string' ? j.error_description : typeof j.errors === 'string' ? j.errors : ''
+  } catch {
+    // Not JSON (e.g. an HTML error page).
+  }
+  const detail = [code, description].filter(Boolean).join(': ') || `HTTP ${status}`
+  const shopify = ` (Shopify said: ${detail})`
+
+  if (code === 'shop_not_permitted') {
+    return `Shopify won't issue a token for ${domain} with these keys. The app must belong to the same Shopify organization as the store and be installed on it.${shopify}`
+  }
+  if (code === 'invalid_client') {
+    return `Shopify didn't accept the client ID and secret. Check they're the Client ID and Client secret from the app's Settings in the Dev Dashboard (not an Admin API access token), with no extra characters.${shopify}`
+  }
+  if (code === 'unauthorized_client' || /not installed|app_not_installed/i.test(body)) {
+    return `The app isn't allowed to sign in to ${domain} yet. Install it on the store from the Dev Dashboard (and release a version if you haven't), then try again.${shopify}`
+  }
+  if (code === 'unsupported_grant_type') {
+    return `Shopify doesn't allow this sign-in method for this app. Only apps created in the Dev Dashboard, in the store's own organization, can use it.${shopify}`
+  }
+  if (status === 404) return `No Shopify store found at ${domain}. Use the store's .myshopify.com address.${shopify}`
+  return `Shopify sign-in failed${shopify}`
+}
+
 class MaxCostError extends ShopifyError {}
 
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -115,16 +150,9 @@ export class ShopifyClient {
 
     const text = await res.text()
     if (!res.ok) {
-      if (res.status === 404) throw new ShopifyError(`No Shopify store found at ${c.domain}.`)
-      if (/shop_not_permitted/.test(text)) {
-        throw new ShopifyError(
-          'Shopify refused this store for these keys. The app and the store must belong to the same Shopify organization, and the app must be installed on the store.'
-        )
-      }
-      if (/invalid_client|invalid_request|unauthorized/i.test(text) || res.status === 400 || res.status === 401) {
-        throw new ShopifyError('Shopify rejected the client ID or secret. Copy them again from the Dev Dashboard.')
-      }
-      throw new ShopifyError(`Shopify sign-in failed (HTTP ${res.status}).`)
+      const message = describeTokenError(res.status, text, c.domain)
+      console.error(`Shopify token request failed: HTTP ${res.status} ${text.slice(0, 500)}`)
+      throw new ShopifyError(message)
     }
 
     let body: { access_token?: string; scope?: string; expires_in?: number }
