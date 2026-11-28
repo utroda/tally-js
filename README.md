@@ -28,6 +28,7 @@ npm test           # unit tests (Vitest)
 npm run typecheck
 npm run build      # typecheck + production bundles in out/
 npm run dist:mac   # unsigned universal .dmg in dist/ (Apple Silicon + Intel)
+npm run icon       # re-render build/icon.png + build/icon.icns from build/icon.svg
 ```
 
 The app is unsigned for now, so the first launch on each Mac is blocked: open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.

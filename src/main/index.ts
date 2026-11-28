@@ -207,6 +207,8 @@ function createWindow(): void {
 }
 
 app.whenReady().then(async () => {
+  // Packaged builds get the icon from the bundle; in dev, show it in the Dock too.
+  if (!app.isPackaged) app.dock?.setIcon(join(app.getAppPath(), 'build/icon.png'))
   await settings.load()
   registerIpc()
   createWindow()

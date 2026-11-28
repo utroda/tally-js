@@ -18,6 +18,8 @@ asar: true
 
 mac:
   category: public.app-category.business
+  # Generated from build/icon.svg with `npm run icon`.
+  icon: build/icon.icns
   target:
     - target: dmg
       arch: universal
