@@ -87,7 +87,10 @@ export interface Settings {
   scannerGapMs: number
   /** Shortest code accepted as a scan. */
   minCodeLength: number
+  /** Alert sounds for unknown, duplicate and unsaved scans. */
   sounds: boolean
+  /** Quiet tick on every found scan (the scanner already beeps, so off by default). */
+  foundSound: boolean
   storeDomain: string | null
   /** Shopify location whose on-hand is used, chosen in Settings. */
   locationId: string | null
@@ -98,6 +101,7 @@ export const DEFAULT_SETTINGS: Settings = {
   scannerGapMs: 50,
   minCodeLength: 3,
   sounds: true,
+  foundSound: false,
   storeDomain: null,
   locationId: null,
   locationName: null

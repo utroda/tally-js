@@ -28,6 +28,7 @@ export class SettingsStore {
     if (patch.scannerGapMs !== undefined) next.scannerGapMs = clampInt(patch.scannerGapMs, 10, 500)
     if (patch.minCodeLength !== undefined) next.minCodeLength = clampInt(patch.minCodeLength, 1, 64)
     if (patch.sounds !== undefined) next.sounds = Boolean(patch.sounds)
+    if (patch.foundSound !== undefined) next.foundSound = Boolean(patch.foundSound)
     if (patch.storeDomain !== undefined) next.storeDomain = patch.storeDomain?.trim() || null
     if (patch.locationId !== undefined) next.locationId = patch.locationId || null
     if (patch.locationName !== undefined) next.locationName = patch.locationName || null

@@ -5,6 +5,7 @@ import { useScanner } from '../composables/useScanner'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { errorMessage } from '../errors'
 import { fmtNumber } from '../format'
+import { playSound, type SoundKind } from '../sounds'
 import { go, type Route } from '../router'
 
 const props = defineProps<{ back: Route }>()
@@ -119,6 +120,17 @@ function saveGap(): void {
 function toggleSounds(e: Event): void {
   void save({ sounds: (e.target as HTMLInputElement).checked }, 'Saved.')
 }
+
+function toggleFoundSound(e: Event): void {
+  void save({ foundSound: (e.target as HTMLInputElement).checked }, 'Saved.')
+}
+
+const PREVIEWS: { kind: SoundKind; label: string }[] = [
+  { kind: 'unknown', label: 'Unknown' },
+  { kind: 'duplicate', label: 'Duplicate' },
+  { kind: 'error', label: 'Not saved' },
+  { kind: 'found', label: 'Found' }
+]
 </script>
 
 <template>
@@ -221,9 +233,19 @@ function toggleSounds(e: Event): void {
         </div>
         <label class="check">
           <input type="checkbox" :checked="settings.sounds" @change="toggleSounds" />
-          Play sounds for found, unknown and duplicate scans
+          Play an alert for unknown codes, duplicates and scans that weren't saved
         </label>
-        <span class="hint">Sounds themselves arrive in Milestone 4; the setting is saved now.</span>
+        <label class="check">
+          <input type="checkbox" :checked="settings.foundSound" @change="toggleFoundSound" />
+          Also tick quietly on every found scan
+        </label>
+        <span class="hint">The scanner already beeps on each read, so the tick is off by default.</span>
+        <div class="previews">
+          <span class="hint">Preview:</span>
+          <button v-for="p in PREVIEWS" :key="p.kind" type="button" class="btn btn-sm" @click="playSound(p.kind)">
+            {{ p.label }}
+          </button>
+        </div>
         <p v-if="saveError" class="error" role="alert">{{ saveError }}</p>
         <p v-else-if="savedNote" class="saved" role="status">{{ savedNote }}</p>
       </section>
@@ -361,6 +383,12 @@ select.text-input:disabled {
 .check input {
   width: 18px;
   height: 18px;
+}
+.previews {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .error {
   margin: 0;

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
-import type { Count, ScanResult, SessionFile, SnapshotVariant } from '@shared/types'
+import type { Count, ScanResult, SessionFile, Settings, SnapshotVariant } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { buildCodeIndex, lookupCode } from '@shared/status'
 import { errorMessage } from '../errors'
+import { playSound } from '../sounds'
 import { useScanner, type ScanSource } from '../composables/useScanner'
 import OverwriteDialog from '../components/OverwriteDialog.vue'
 import RelativeTime from '../components/RelativeTime.vue'
@@ -17,6 +18,7 @@ const loadError = ref<string | null>(null)
 const scanField = ref<HTMLInputElement | null>(null)
 const tableWrap = ref<HTMLElement | null>(null)
 const search = ref('')
+const settings = ref<Settings>({ ...DEFAULT_SETTINGS })
 
 type LastScan =
   | { kind: 'found' | 'unknown' | 'duplicate' | 'recorded'; code: string; label: string; count: number }
@@ -33,17 +35,22 @@ const { windowFocused, setTiming } = useScanner({
   scanField,
   onScan: (code, source) => void record(code, source),
   paused: () => editing.value !== null,
-  onBlockedScan: () => blockedScans.value++
+  onBlockedScan: () => {
+    blockedScans.value++
+    // The dialog swallowed this scan; the counter alone is easy to miss.
+    if (settings.value.sounds) playSound('error')
+  }
 })
 
 onMounted(async () => {
   try {
-    const [session, settings] = await Promise.all([
+    const [session, saved] = await Promise.all([
       window.tally.sessions.open(props.sessionId),
       window.tally.settings.get()
     ])
     file.value = session
-    setTiming(settings.scannerGapMs, settings.minCodeLength)
+    settings.value = saved
+    setTiming(saved.scannerGapMs, saved.minCodeLength)
     scanField.value?.focus()
   } catch (e) {
     loadError.value = errorMessage(e)
@@ -167,8 +174,21 @@ async function record(code: string, _source: ScanSource): Promise<void> {
     apply(result, seq)
     showLast(result)
     flashRow(result.count.code)
+    scanSound()
   } catch (e) {
     lastScan.value = { kind: 'error', code, message: errorMessage(e) }
+    scanSound()
+  }
+}
+
+/** Alerts for problem scans; the found tick only if turned on (the scanner beeps already). */
+function scanSound(): void {
+  const kind = lastScan.value?.kind
+  const { sounds, foundSound } = settings.value
+  if (kind === 'unknown' || kind === 'duplicate' || kind === 'error') {
+    if (sounds) playSound(kind)
+  } else if (kind && foundSound) {
+    playSound('found')
   }
 }
 

@@ -1,25 +1,69 @@
 # Tally
 
-A Mac desktop app for inventory counts: scan barcodes, see the matching Shopify product, and export an Excel file that flags counts that don't match Shopify's on-hand.
+A Mac desktop app for inventory counts. Scan barcodes, see the matching Shopify product as you go, then review what's over, short or missing against Shopify's on-hand.
 
-> **Status:** mid-rewrite from the original CLI to Electron + Vue 3. See [`docs/PLAN.md`](docs/PLAN.md) for the plan and milestones and [`docs/mockups/`](docs/mockups/) for the screen designs. Scanning, Shopify lookup and Review work; Excel export and sounds are not built yet.
+It started as a way to speed up year-end inventory at a retail store. Tally only reads from Shopify; it never changes anything there.
 
-This was born out of my need to speed up year-end inventory at a retail store.
+## Status
+
+Version 2 is a rewrite of the original Node CLI as an Electron + Vue 3 app. It's an alpha (`2.0.0-alpha.0`) and usable for real counts, but not finished.
+
+| Area | State |
+| --- | --- |
+| Scanning (keyboard-mode scanners, manual entry) | ✅ Done |
+| Shopify connection, catalog download, lookup by SKU or barcode | ✅ Done |
+| Scan screen: live table, search, locked counts with overwrite dialog | ✅ Done |
+| Review: status filters, refresh from Shopify, per-row sync, lost/found value | ✅ Done |
+| Alert sounds for unknown, duplicate and unsaved scans | ✅ Done |
+| Unsigned universal `.dmg` | ✅ Done |
+| Excel export | ⏳ Not built (the button shows a notice) |
+| Signing, notarization, auto-update, release workflow | ⏳ Not built |
+
+The full plan and milestones are in [`docs/PLAN.md`](docs/PLAN.md). The screen designs are in [`docs/mockups/`](docs/mockups/).
+
+## How a count works
+
+1. **Settings.** Connect to Shopify once per Mac and test the scanner.
+2. **New count.** Name the count. Tally downloads a snapshot of every variant: SKU, barcode, titles, image, on-hand at your location, cost and price.
+3. **Scan.** Each scan is matched to a product locally, so it's instant and works if the connection drops. The table shows newest scans first: the row you just scanned flashes, and the **Last scan** column reads "just now", "2 minutes ago" and so on. Counts are locked, and changing one goes through the pencil's **Overwrite count** dialog. Codes that match nothing, or match several products, are flagged.
+4. **Review.** Filter by *Mismatched*, *Not counted*, *Unknown codes* or *Duplicates*. **Refresh Shopify numbers** re-downloads on-hand if the store kept selling during the count, and each row can be synced on its own. The **Lost / Found / Net** tiles value the differences at cost and at retail, measured against on-hand when the count started.
+
+Counts are saved on every scan. You can close the app at any point and continue a count later from the Sessions screen.
+
+## Install
+
+1. Download `Tally-<version>-universal.dmg`. It runs on Apple Silicon and Intel. For now you build it yourself; see [Development](#development).
+2. Drag **Tally** into Applications.
+3. The app is unsigned, so macOS blocks the first launch. Open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. You only do this once per Mac.
 
 ## Requirements
 
 - macOS
-- Node.js 22.12+ (pinned with [Volta](https://volta.sh) in `package.json`)
-- A barcode scanner in keyboard mode that sends Enter after each code (default for the Symbol LS2208). No `sudo` or Input Monitoring permission needed.
+- A barcode scanner in keyboard mode that sends Enter after each code. The Symbol LS2208 does this by default. No `sudo` or Input Monitoring permission is needed.
+- A Shopify store you can add an app to
 
 ## Shopify setup
 
-1. In Shopify's **Dev Dashboard**, create an app in the same organization as the store, with the read-only scopes `read_products`, `read_inventory` and `read_locations`, and install it on the store.
-2. In Tally, open **Settings**, enter the store domain, client ID and client secret, and click **Save & test connection**. Pick the location if the store has more than one.
+1. In Shopify's **Dev Dashboard**, create an app in the same organization as the store. Give it the read-only scopes `read_products`, `read_inventory` and `read_locations`, then install it on the store.
+2. In Tally, open **Settings**, enter the store domain, client ID and client secret, and click **Save & test connection**. If the store has more than one location, pick the one you're counting.
 
-The client ID and secret are encrypted with the macOS Keychain (Electron `safeStorage`) and only sent to `*.myshopify.com`. Tally never writes to Shopify.
+The client ID and secret are encrypted with the macOS Keychain (Electron `safeStorage`) and are only sent to `*.myshopify.com`. Tally exchanges them for a short-lived access token when it needs one.
+
+The catalog downloads with a single Shopify bulk export. If Shopify refuses the bulk request, Tally falls back to paging through the catalog, which is slower but gives the same result.
+
+## Scanner
+
+The scanner "types" each code quickly and presses Enter. Tally counts it as a scan when the keystrokes are no more than 50 ms apart and the code is at least 3 characters, so human typing is never mistaken for a scan. You can change the gap in **Settings → Scanner**, where test scans show how fast the scanner reads.
+
+- Scans work wherever focus is in the window, except in another text field such as search or a dialog. Those fields never add counts.
+- Typing a code slowly into the scan field and pressing Enter records a manual entry, for damaged labels.
+- If Tally isn't the front app, the scan bar turns red, because scans would go to whichever app is in front.
+- Codes are matched by SKU or barcode. UPC-A and EAN-13 match with or without a leading zero.
+- Problem scans play an alert so you don't have to watch the screen: a rising two-tone for unknown codes, a falling one for duplicates, and a low buzz when a scan wasn't saved or arrived while the overwrite dialog was open. The scanner already beeps on every read, so found scans are silent unless you turn on the quiet tick. Both are in **Settings → Scanner**, with previews.
 
 ## Development
+
+Requires Node.js 22.12+. The exact version is pinned with [Volta](https://volta.sh) in `package.json`.
 
 ```sh
 npm install
@@ -27,30 +71,46 @@ npm run dev        # launch the app with hot reload
 npm test           # unit tests (Vitest)
 npm run typecheck
 npm run build      # typecheck + production bundles in out/
-npm run dist:mac   # unsigned universal .dmg in dist/ (Apple Silicon + Intel)
-npm run icon       # re-render build/icon.png + build/icon.icns from build/icon.svg
+npm run dist:mac   # unsigned universal .dmg in dist/
+npm run icon       # re-render build/icon.png and build/icon.icns from build/icon.svg
 ```
 
-The app is unsigned for now, so the first launch on each Mac is blocked: open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
-
-Each count is a folder in `~/Library/Application Support/Tally/sessions/<id>/` with three lowdb JSON files: `session.json` (details and cached totals), `snapshot.json` (the Shopify catalog, written only on download, refresh or row sync) and `counts.json` (counts and the scan log, written on every scan). Counts saved in the older single-file format are converted on first launch, keeping the original as `legacy-v1.json`. For a scratch run that doesn't touch your real counts:
+Two environment variables help in development. Both are ignored in packaged builds.
 
 ```sh
+# Scratch data folder, so a test run doesn't touch your real counts
 TALLY_USER_DATA=/tmp/tally-dev npm run dev
+
+# Send Shopify requests to a local mock
+TALLY_SHOPIFY_BASE_URL=http://127.0.0.1:4599 npm run dev
 ```
 
-`TALLY_SHOPIFY_BASE_URL=http://127.0.0.1:4599` sends Shopify requests to a local mock instead. Both variables are ignored in packaged builds.
+### Where data lives
 
-## Layout
+Each count is a folder in `~/Library/Application Support/Tally/sessions/<id>/` holding three [lowdb](https://github.com/typicode/lowdb) JSON files:
+
+| File | Contents | Written |
+| --- | --- | --- |
+| `session.json` | Name, dates, location, cached totals | On changes |
+| `snapshot.json` | The Shopify catalog for this count | On download, refresh or row sync |
+| `counts.json` | Counts and the scan log | On every scan |
+
+Counts saved in the older single-file format are converted on first launch, and the original is kept as `legacy-v1.json`.
+
+### Layout
 
 ```
 src/
-  main/       Electron main process: session files (lowdb), settings, IPC
+  main/       Electron main process: Shopify client, credentials, session files, settings, IPC
   preload/    exposes the typed window.tally API to the renderer
-  renderer/   Vue 3 UI: screens/, components/, composables/useScanner.ts
-  shared/     types and pure logic used by both sides (scan timing, counts)
+  renderer/   Vue 3 UI: screens/, components/, composables/ (useScanner, useCatalogDownload)
+  shared/     types and pure logic used by both sides: scan timing, code matching, status rules
+build/        app icon sources
+docs/         plan and screen mockups
 ```
 
-## How scans are detected
+The renderer never touches the network, files or the Keychain. It goes through `window.tally`, and the main process does the work.
 
-The scanner "types" the code fast and presses Enter. `useScanner()` treats keystrokes less than 50 ms apart followed by Enter as a scan, so human typing is never mistaken for one. Scans are ignored while another text field (search, dialogs) has focus. Slow typing into the scan field followed by Enter counts as a manual entry, for damaged labels.
+## License
+
+ISC
