@@ -1,19 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import type { Count, ScanResult, SessionFile, SnapshotVariant } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { buildCodeIndex, lookupCode } from '@shared/status'
 import { errorMessage } from '../errors'
 import { useScanner, type ScanSource } from '../composables/useScanner'
 import OverwriteDialog from '../components/OverwriteDialog.vue'
+import RelativeTime from '../components/RelativeTime.vue'
 import { go } from '../router'
-import { fmtClock, fmtDiff, fmtNumber, fmtTime } from '../format'
+import { fmtDiff, fmtNumber, fmtTime } from '../format'
 
 const props = defineProps<{ sessionId: string }>()
 
 const file = ref<SessionFile | null>(null)
 const loadError = ref<string | null>(null)
 const scanField = ref<HTMLInputElement | null>(null)
+const tableWrap = ref<HTMLElement | null>(null)
 const search = ref('')
 
 type LastScan =
@@ -121,6 +123,29 @@ const totals = computed(() => {
 
 const latestKey = computed(() => rows.value[0]?.key ?? null)
 
+/**
+ * Row that was just scanned. `n` alternates the flash class so scanning the
+ * same row again restarts its animation.
+ */
+const flash = ref<{ key: string; n: number } | null>(null)
+let flashCount = 0
+
+function flashRow(code: string): void {
+  const row = rows.value.find((r) => r.codes.includes(code))
+  if (!row) return
+  flash.value = { key: row.key, n: ++flashCount }
+  // Newest is first, so bring the top of the table back into view.
+  void nextTick(() => {
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    tableWrap.value?.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' })
+  })
+}
+
+function flashClass(row: Row): string | null {
+  if (flash.value?.key !== row.key) return null
+  return flash.value.n % 2 ? 'flash-a' : 'flash-b'
+}
+
 // Responses can resolve out of order during fast scanning; only apply the
 // newest response per code so a stale total never overwrites a newer one.
 let requestSeq = 0
@@ -141,6 +166,7 @@ async function record(code: string, _source: ScanSource): Promise<void> {
     const result = await window.tally.sessions.scan(props.sessionId, code)
     apply(result, seq)
     showLast(result)
+    flashRow(result.count.code)
   } catch (e) {
     lastScan.value = { kind: 'error', code, message: errorMessage(e) }
   }
@@ -175,6 +201,7 @@ async function confirmOverwrite(value: number): Promise<void> {
     const result = await window.tally.sessions.overwrite(props.sessionId, row.count.code, value)
     apply(result, seq)
     showLast(result)
+    flashRow(result.count.code)
   } catch (e) {
     lastScan.value = {
       kind: 'error',
@@ -261,7 +288,7 @@ function focusScanField(): void {
         <input id="search" v-model="search" class="search" placeholder="Search product, SKU or barcode" autocomplete="off" />
       </div>
 
-      <div class="table-wrap">
+      <div ref="tableWrap" class="table-wrap">
         <table>
           <thead>
             <tr>
@@ -279,11 +306,14 @@ function focusScanField(): void {
             <tr
               v-for="row in filteredRows"
               :key="row.key"
-              :class="{
-                latest: row.key === latestKey,
-                unknown: hasSnapshot && !row.variant && !row.duplicates.length,
-                duplicate: row.duplicates.length > 0
-              }"
+              :class="[
+                {
+                  latest: row.key === latestKey,
+                  unknown: hasSnapshot && !row.variant && !row.duplicates.length,
+                  duplicate: row.duplicates.length > 0
+                },
+                flashClass(row)
+              ]"
             >
               <td>
                 <img v-if="row.variant?.imageUrl" :src="row.variant.imageUrl" alt="" class="thumb" loading="lazy" />
@@ -321,7 +351,7 @@ function focusScanField(): void {
               <td class="num diff" :class="{ over: (row.diff ?? 0) > 0, short: (row.diff ?? 0) < 0 }">
                 {{ row.diff === null ? '—' : fmtDiff(row.diff) }}
               </td>
-              <td class="muted small">{{ fmtClock(row.count.lastScannedAt) }}</td>
+              <td class="muted small nowrap"><RelativeTime :iso="row.count.lastScannedAt" /></td>
             </tr>
             <tr v-if="filteredRows.length === 0">
               <td colspan="8" class="empty">
@@ -534,6 +564,35 @@ td {
 }
 tr.latest td {
   background: var(--latest-row);
+}
+/* Accent bar down the left edge of the newest row. */
+tr.latest td:first-child {
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+/* Two identical animations: swapping between them restarts the flash. */
+tr.flash-a td {
+  animation: scan-flash-a 1.6s ease-out;
+}
+tr.flash-b td {
+  animation: scan-flash-b 1.6s ease-out;
+}
+@keyframes scan-flash-a {
+  0%,
+  25% {
+    background: var(--flash-row);
+  }
+}
+@keyframes scan-flash-b {
+  0%,
+  25% {
+    background: var(--flash-row);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  tr.flash-a td,
+  tr.flash-b td {
+    animation: none;
+  }
 }
 tr.unknown td {
   background: var(--unknown-row);
