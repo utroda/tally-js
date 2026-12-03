@@ -3,7 +3,6 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { SessionFile, ShopifyStatus } from '@shared/types'
 import { variantAdminUrl } from '@shared/adminUrl'
 import { buildReviewRows, shrinkage, STATUS_LABEL, type ReviewRow, type Status } from '@shared/status'
-import StubNotice from '../components/StubNotice.vue'
 import { useCatalogDownload } from '../composables/useCatalogDownload'
 import { errorMessage } from '../errors'
 import { go } from '../router'
@@ -14,7 +13,6 @@ const props = defineProps<{ sessionId: string }>()
 const file = ref<SessionFile | null>(null)
 const loadError = ref<string | null>(null)
 const search = ref('')
-const notice = ref<string | null>(null)
 
 const shopify = ref<ShopifyStatus | null>(null)
 
@@ -171,15 +169,11 @@ async function syncRow(r: ReviewRow): Promise<void> {
   }
 }
 
-function exportExcel(): void {
-  notice.value = "Excel export isn't built yet (Milestone 5). Your counts are saved and will export once it is."
-}
 // Refresh Shopify numbers: re-download on-hand, then swap the session's snapshot.
 const refresh = useCatalogDownload()
 const refreshError = ref<string | null>(null)
 
 async function refreshShopify(): Promise<void> {
-  notice.value = null
   refreshError.value = null
   await refresh.start()
 }
@@ -202,7 +196,6 @@ watch(refresh.state, async (s) => {
       <span aria-hidden="true" class="sep">/</span>
       <span class="title">{{ file?.session.name ?? '' }} · Review</span>
       <button type="button" class="btn btn-sm push" @click="go({ name: 'scan', sessionId })">Back to scanning</button>
-      <button type="button" class="btn btn-primary btn-sm" @click="exportExcel">Export to Excel…</button>
     </header>
 
     <p v-if="loadError" class="load-error" role="alert">Couldn't open this count: {{ loadError }}</p>
@@ -232,9 +225,6 @@ watch(refresh.state, async (s) => {
         </button>
       </div>
 
-      <div v-if="notice" class="notice-wrap">
-        <StubNotice :message="notice" @dismiss="notice = null" />
-      </div>
       <p v-if="refreshError" class="refresh-error" role="alert">Couldn't refresh Shopify numbers: {{ refreshError }}</p>
 
       <p class="note">
@@ -465,9 +455,6 @@ watch(refresh.state, async (s) => {
   color: var(--short);
   font-size: 14px;
 }
-.notice-wrap {
-  padding: 12px 20px 0;
-}
 .note {
   margin: 8px 20px 0;
   font-size: 13px;
@@ -545,7 +532,7 @@ td {
   color: var(--muted);
 }
 
-/* Row tint + pill per status (docs/PLAN.md → Mismatch rules). */
+/* Row tint + pill per status. */
 .st-over td {
   background: #fffbf3;
 }

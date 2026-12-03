@@ -1,7 +1,7 @@
 {
   "name": "tally",
   "version": "2.0.0-alpha.0",
-  "description": "Inventory counting desktop app: scan barcodes, check against Shopify, export to Excel.",
+  "description": "Inventory counting desktop app: scan barcodes, check against Shopify, fix mismatches in Shopify admin.",
   "type": "module",
   "main": "./out/main/index.js",
   "scripts": {

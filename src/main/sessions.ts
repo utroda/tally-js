@@ -23,7 +23,7 @@ export interface SnapshotInput {
 }
 
 /*
- * On-disk layout, one folder per count (docs/PLAN.md → Data model):
+ * On-disk layout, one folder per count:
  *
  *   sessions/<id>/session.json   details + cached totals for the Sessions list (small)
  *   sessions/<id>/snapshot.json  the Shopify catalog; written on download / refresh / row sync only

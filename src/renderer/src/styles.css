@@ -1,4 +1,4 @@
-/* Design tokens from docs/mockups/README.md. Fonts use local installs only
+/* Design tokens. Fonts use local installs only
    (no bundling yet); falls back to the system UI and mono fonts. */
 :root {
   --font-ui: Inter, system-ui, -apple-system, 'Helvetica Neue', sans-serif;

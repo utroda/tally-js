@@ -1,4 +1,4 @@
-# Packaging for macOS (docs/PLAN.md → Packaging and distribution).
+# Packaging for macOS.
 appId: com.tally.inventory
 productName: Tally
 copyright: Copyright © 2026

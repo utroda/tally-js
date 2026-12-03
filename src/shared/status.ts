@@ -1,7 +1,7 @@
 import { normalizeCode } from './counts'
 import type { Count, SessionFile, SessionSummary, SnapshotVariant } from './types'
 
-/** See docs/PLAN.md → Mismatch rules. Used by the Review screen and (later) the Excel export. */
+/** Mismatch rules, used by the Review screen. */
 export type Status = 'match' | 'over' | 'short' | 'not-counted' | 'unknown' | 'duplicate'
 
 export const STATUS_LABEL: Record<Status, string> = {

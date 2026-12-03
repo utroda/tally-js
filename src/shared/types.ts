@@ -1,4 +1,4 @@
-/** A count session as stored on disk. See docs/PLAN.md → Data model and storage. */
+/** A count session as stored on disk. */
 export interface Session {
   id: string
   name: string

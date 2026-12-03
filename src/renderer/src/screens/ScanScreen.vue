@@ -254,7 +254,7 @@ function focusScanField(): void {
         </template>
         <template v-else>No Shopify snapshot</template>
       </span>
-      <button type="button" class="btn btn-primary btn-sm" @click="go({ name: 'review', sessionId })">Review &amp; export</button>
+      <button type="button" class="btn btn-primary btn-sm" @click="go({ name: 'review', sessionId })">Review</button>
     </header>
 
     <p v-if="loadError" class="load-error" role="alert">Couldn't open this count: {{ loadError }}</p>

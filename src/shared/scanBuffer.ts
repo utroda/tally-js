@@ -1,6 +1,6 @@
 /**
  * Tells scanner input apart from human typing by keystroke timing.
- * See docs/PLAN.md → Scanner input. Kept DOM-free so it can be unit-tested;
+ * Kept DOM-free so it can be unit-tested;
  * `useScanner()` wires it to keyboard events.
  */
 export interface ScanBufferOptions {

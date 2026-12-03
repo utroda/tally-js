@@ -1,6 +1,6 @@
 import type { DownloadPhase, ShopifyTestResult, SnapshotVariant } from '@shared/types'
 
-/** Pinned Admin API version (docs/PLAN.md → Shopify integration). */
+/** Pinned Admin API version. */
 export const API_VERSION = '2026-10'
 export const REQUIRED_SCOPES = ['read_products', 'read_inventory', 'read_locations']
 

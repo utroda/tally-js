@@ -29,7 +29,7 @@ export function fmtAgo(iso: string, now: number): string {
   return `${date.format(then)}, ${time.format(then)}`
 }
 
-/** "+2", "−4", "0" with a true minus sign, as in the mockups. */
+/** "+2", "−4", "0" with a true minus sign. */
 export function fmtDiff(n: number): string {
   if (n > 0) return `+${number.format(n)}`
   if (n < 0) return `−${number.format(-n)}`
