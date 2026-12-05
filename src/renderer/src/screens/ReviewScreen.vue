@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { SessionFile, ShopifyStatus } from '@shared/types'
 import { variantAdminUrl } from '@shared/adminUrl'
 import { buildReviewRows, shrinkage, STATUS_LABEL, type ReviewRow, type Status } from '@shared/status'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { useCatalogDownload } from '../composables/useCatalogDownload'
 import { errorMessage } from '../errors'
 import { go } from '../router'
@@ -124,6 +125,40 @@ const totals = computed(() => {
 
 const hasSnapshot = computed(() => Boolean(file.value?.session.snapshotAt))
 
+// Count results panel: collapsible to save room on a laptop; remembered across counts.
+const RESULTS_KEY = 'tally.review.resultsCollapsed'
+const resultsCollapsed = ref(localStorage.getItem(RESULTS_KEY) === '1')
+function toggleResults(): void {
+  resultsCollapsed.value = !resultsCollapsed.value
+  localStorage.setItem(RESULTS_KEY, resultsCollapsed.value ? '1' : '0')
+}
+const completed = computed(() => Boolean(file.value?.session.closedAt))
+
+// --- Mark complete: locks counts, overwrites and Shopify refreshes for good ---
+const confirmingComplete = ref(false)
+const completeBusy = ref(false)
+const completeError = ref<string | null>(null)
+
+function askComplete(): void {
+  completeError.value = null
+  confirmingComplete.value = true
+}
+
+async function confirmComplete(): Promise<void> {
+  if (!file.value || completeBusy.value) return
+  completeBusy.value = true
+  try {
+    await window.tally.sessions.complete(props.sessionId)
+    // Done with this count: back to the list, where it now shows as Completed.
+    go({ name: 'sessions' })
+  } catch (e) {
+    completeError.value = errorMessage(e)
+    confirmingComplete.value = false
+  } finally {
+    completeBusy.value = false
+  }
+}
+
 // Lost / found inventory value, fixed to the numbers the count started with.
 const value = computed(() => (file.value && hasSnapshot.value ? shrinkage(file.value) : null))
 const currency = computed(() => file.value?.session.currency)
@@ -139,7 +174,7 @@ const baselineDate = computed(() => {
 
 // --- Fix in Shopify + per-row sync (over / short / not counted) ---
 const FIXABLE: Status[] = ['over', 'short', 'not-counted']
-const isFixable = (r: ReviewRow) => r.variant !== null && FIXABLE.includes(r.status)
+const isFixable = (r: ReviewRow) => !completed.value && r.variant !== null && FIXABLE.includes(r.status)
 
 function adminUrl(r: ReviewRow): string | null {
   return r.variant && shopify.value?.domain ? variantAdminUrl(shopify.value.domain, r.variant) : null
@@ -195,8 +230,27 @@ watch(refresh.state, async (s) => {
       <button type="button" class="link-btn" @click="go({ name: 'sessions' })">Sessions</button>
       <span aria-hidden="true" class="sep">/</span>
       <span class="title">{{ file?.session.name ?? '' }} · Review</span>
-      <button type="button" class="btn btn-sm push" @click="go({ name: 'scan', sessionId })">Back to scanning</button>
+      <span v-if="completed && file?.session.closedAt" class="pill completed">
+        Completed {{ fmtDate(file.session.closedAt) }}, {{ fmtTime(file.session.closedAt) }}
+      </span>
+      <button type="button" class="btn btn-sm push" @click="go({ name: 'scan', sessionId })">
+        {{ completed ? 'View scans' : 'Back to scanning' }}
+      </button>
+      <button
+        v-if="file && !completed"
+        type="button"
+        class="btn btn-primary btn-sm"
+        :disabled="refresh.state.value === 'running' || syncing.size > 0"
+        @click="askComplete"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        </svg>
+        Mark Complete
+      </button>
     </header>
+
+    <p v-if="completeError" class="refresh-error" role="alert">Couldn't complete this count: {{ completeError }}</p>
 
     <p v-if="loadError" class="load-error" role="alert">Couldn't open this count: {{ loadError }}</p>
 
@@ -217,56 +271,83 @@ watch(refresh.state, async (s) => {
         </div>
         <label for="search" class="sr-only">Search</label>
         <input id="search" v-model="search" class="search" placeholder="Search product, SKU or barcode" autocomplete="off" />
-        <button type="button" class="btn" :disabled="refresh.state.value === 'running'" @click="refreshShopify">
-          <template v-if="refresh.state.value === 'running'">
-            Refreshing… {{ fmtNumber(refresh.done.value) }} / {{ fmtNumber(refresh.total.value) }}
-          </template>
-          <template v-else>Refresh Shopify numbers</template>
-        </button>
       </div>
 
       <p v-if="refreshError" class="refresh-error" role="alert">Couldn't refresh Shopify numbers: {{ refreshError }}</p>
 
-      <p class="note">
-        <template v-if="hasSnapshot && file?.session.snapshotAt">
-          Shopify on-hand as of {{ fmtTime(file.session.snapshotAt) }}. To change a count, go back to scanning and use the pencil. Nothing is ever written to Shopify.
-        </template>
-        <template v-else>
-          No Shopify numbers for this count yet, so every scanned code shows as “Unknown code”. Use Refresh Shopify numbers to download them.
-        </template>
-      </p>
+      <section v-if="file" class="results" aria-labelledby="results-title">
+        <div class="results-head" :class="{ open: !resultsCollapsed }">
+          <h2 id="results-title" class="results-title">
+            <button type="button" class="results-toggle" :aria-expanded="!resultsCollapsed" aria-controls="results-body" @click="toggleResults">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true" class="chevron">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+              Count results
+            </button>
+          </h2>
+          <span v-if="!resultsCollapsed && value && baselineDate" class="results-sub">vs Shopify on-hand when the count started · {{ baselineDate }}</span>
+          <span v-else-if="resultsCollapsed && value" class="results-summary">
+            <span>Net <strong>{{ fmtMoney(value.net.cost, currency, true) }}</strong></span>
+            <span>Lost <strong class="lost">{{ fmtMoney(value.lost.cost, currency) }}</strong></span>
+            <span>Found <strong class="found">{{ fmtMoney(value.found.cost, currency) }}</strong></span>
+          </span>
+          <span class="results-actions">
+          <span v-if="file.session.snapshotAt" class="results-meta">On-hand updated {{ fmtTime(file.session.snapshotAt) }}</span>
+          <button
+            v-if="!completed"
+            type="button"
+            class="btn btn-xs"
+            title="Download on-hand for every item from Shopify"
+            :disabled="refresh.state.value === 'running'"
+            @click="refreshShopify"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.5a4 4 0 0 1 .5 7.97" /><path d="M12 12v8M9 17l3 3 3-3" />
+            </svg>
+            <template v-if="refresh.state.value === 'running'">
+              Refreshing… {{ fmtNumber(refresh.done.value) }} / {{ fmtNumber(refresh.total.value) }}
+            </template>
+            <template v-else>Refresh all</template>
+          </button>
+          </span>
+        </div>
 
-      <section v-if="value" class="value" aria-label="Inventory value">
-        <div class="value-tile lost">
-          <span class="value-label">Lost</span>
-          <strong>{{ fmtMoney(value.lost.cost, currency) }}</strong>
-          <span class="value-sub">
-            at cost · {{ fmtMoney(value.lost.retail, currency) }} retail ·
-            {{ fmtNumber(value.lost.units) }} units in {{ fmtNumber(value.lost.variants) }} items
-          </span>
+        <div v-if="!resultsCollapsed" id="results-body">
+          <div v-if="value" class="results-grid">
+            <div class="stat">
+              <span class="stat-label">Units</span>
+              <strong>{{ fmtNumber(totals.counted) }}</strong>
+              <span class="stat-sub">counted of {{ fmtNumber(totals.onHand) }} on hand</span>
+              <span class="stat-sub strong">{{ fmtDiff(totals.diff) }} net</span>
+            </div>
+            <div class="stat lost">
+              <span class="stat-label">Lost</span>
+              <strong>{{ value.costsMissing ? '—' : fmtMoney(value.lost.cost, currency) }}</strong>
+              <span class="stat-sub">{{ value.costsMissing ? 'No costs downloaded' : `${fmtMoney(value.lost.retail, currency)} retail` }}</span>
+            </div>
+            <div class="stat found">
+              <span class="stat-label">Found</span>
+              <strong>{{ value.costsMissing ? '—' : fmtMoney(value.found.cost, currency) }}</strong>
+              <span class="stat-sub">{{ value.costsMissing ? 'No costs downloaded' : `${fmtMoney(value.found.retail, currency)} retail` }}</span>
+            </div>
+            <div class="stat net">
+              <span class="stat-label">Net value</span>
+              <strong>{{ value.costsMissing ? '—' : fmtMoney(value.net.cost, currency, true) }}</strong>
+              <span class="stat-sub">{{ value.costsMissing ? 'No costs downloaded' : `${fmtMoney(value.net.retail, currency, true)} retail` }}</span>
+            </div>
+          </div>
+          <p class="results-note">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" />
+            </svg>
+            <span>
+              <template v-if="!hasSnapshot">No Shopify numbers for this count yet, so every scanned code shows as “Unknown code”. Refresh to download them.</template>
+              <template v-else-if="value?.costsMissing">Costs weren't downloaded for this count. Refresh to add them; the starting on-hand is kept.</template>
+              <template v-else-if="value?.noCost">{{ value.noCost === 1 ? '1 item' : `${fmtNumber(value.noCost)} items` }} with a difference {{ value.noCost === 1 ? 'has' : 'have' }} no cost in Shopify and {{ value.noCost === 1 ? "isn't" : "aren't" }} in the value totals.</template>
+              Nothing is ever written to Shopify.
+            </span>
+          </p>
         </div>
-        <div class="value-tile found">
-          <span class="value-label">Found</span>
-          <strong>{{ fmtMoney(value.found.cost, currency) }}</strong>
-          <span class="value-sub">
-            at cost · {{ fmtMoney(value.found.retail, currency) }} retail ·
-            {{ fmtNumber(value.found.units) }} units in {{ fmtNumber(value.found.variants) }} items
-          </span>
-        </div>
-        <div class="value-tile net">
-          <span class="value-label">Net</span>
-          <strong>{{ fmtMoney(value.net.cost, currency, true) }}</strong>
-          <span class="value-sub">at cost · {{ fmtMoney(value.net.retail, currency, true) }} retail</span>
-        </div>
-        <p class="value-note">
-          <template v-if="value.costsMissing">
-            Costs weren't downloaded for this count yet. Use Refresh Shopify numbers to add them; the starting on-hand is kept.
-          </template>
-          <template v-else>
-            Measured against Shopify on-hand when the count started<template v-if="baselineDate"> ({{ baselineDate }})</template>, so syncing rows doesn't change it.
-          </template>
-          <template v-if="value.noCost"> {{ value.noCost === 1 ? '1 item' : `${fmtNumber(value.noCost)} items` }} with a difference {{ value.noCost === 1 ? 'has' : 'have' }} no cost in Shopify and {{ value.noCost === 1 ? "isn't" : "aren't" }} in the cost totals.</template>
-        </p>
       </section>
 
       <div class="table-wrap">
@@ -370,15 +451,17 @@ watch(refresh.state, async (s) => {
         </table>
       </div>
 
-      <footer>
-        <span><strong>{{ fmtNumber(totals.counted) }}</strong> units counted</span>
-        <template v-if="hasSnapshot">
-          <span><strong>{{ fmtNumber(totals.onHand) }}</strong> units on-hand in Shopify</span>
-          <span><strong>{{ fmtDiff(totals.diff) }}</strong> net difference</span>
-        </template>
-        <span class="push muted">Export: Summary · Counts · Not counted · Unknown codes</span>
-      </footer>
     </template>
+
+    <ConfirmDialog
+      v-if="confirmingComplete && file"
+      :title="`Complete “${file.session.name}”?`"
+      message="All editing will be locked: no more scanning, overwriting counts, refreshing Shopify numbers or syncing rows. You can still review this count. This can't be undone."
+      confirm-label="Complete count"
+      :busy="completeBusy"
+      @cancel="confirmingComplete = false"
+      @confirm="confirmComplete"
+    />
   </div>
 </template>
 
@@ -455,15 +538,17 @@ watch(refresh.state, async (s) => {
   color: var(--short);
   font-size: 14px;
 }
-.note {
-  margin: 8px 20px 0;
+.btn-xs {
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 10px;
+  gap: 6px;
   font-size: 13px;
-  color: var(--muted);
 }
 .table-wrap {
   flex: 1;
   min-height: 0;
-  margin: 12px 20px 0;
+  margin: 12px 20px 20px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 14px;
@@ -601,18 +686,22 @@ td {
   text-align: right;
 }
 .sync-btn {
-  height: 36px;
-  padding: 0 12px;
+  height: 32px;
+  padding: 0 8px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--border-strong);
+  border: 0;
   border-radius: 8px;
-  background: var(--surface);
-  color: var(--text);
+  background: transparent;
+  color: var(--accent);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+}
+.sync-btn:not(:disabled):hover {
+  background: var(--info-bg);
+  color: var(--accent-hover);
 }
 .sync-btn:disabled {
   cursor: default;
@@ -666,47 +755,145 @@ tr.collapsing .cell {
     animation: none;
   }
 }
-.value {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-  margin: 12px 20px 0;
+.results {
+  margin: 16px 20px 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
 }
-.value-tile {
+.results-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px 8px 8px;
+}
+.results-head.open {
+  border-bottom: 1px solid var(--border-soft);
+}
+.results-title {
+  margin: 0;
+}
+.results-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.results-toggle:hover {
+  background: var(--neutral-bg);
+}
+.chevron {
+  transition: transform 0.15s;
+}
+.results-toggle[aria-expanded='false'] .chevron {
+  transform: rotate(-90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chevron {
+    transition: none;
+  }
+}
+.results-sub,
+.results-meta {
+  font-size: 13px;
+  color: var(--muted);
+}
+.results-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.results-summary {
+  display: flex;
+  gap: 18px;
+  font-size: 14px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.results-summary strong {
+  color: var(--text);
+  font-weight: 800;
+}
+.results-summary strong.lost {
+  color: var(--short);
+  font-weight: 700;
+}
+.results-summary strong.found {
+  color: var(--over);
+  font-weight: 700;
+}
+.results-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.stat {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 12px 16px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface);
+  padding: 16px 20px;
 }
-.value-label {
+.stat + .stat {
+  border-left: 1px solid var(--border-soft);
+}
+.stat.net {
+  border-left-color: var(--border);
+  background: var(--surface-alt);
+}
+.stat-label {
   font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
 }
-.value-tile strong {
-  font-size: 22px;
+.stat strong {
+  margin: 4px 0 2px;
+  font-size: 26px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
-.value-tile.lost strong {
+.stat.net strong {
+  font-weight: 800;
+}
+.stat.lost .stat-label,
+.stat.lost strong {
   color: var(--short);
 }
-.value-tile.found strong {
+.stat.found .stat-label,
+.stat.found strong {
   color: var(--over);
 }
-.value-sub {
+.stat-sub {
   font-size: 13px;
   color: var(--muted);
 }
-.value-note {
-  grid-column: 1 / -1;
+.stat-sub.strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.results-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
+  padding: 10px 20px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--surface-alt);
   font-size: 13px;
   color: var(--muted);
+}
+.results-note svg {
+  flex-shrink: 0;
 }
 .value-cell {
   white-space: nowrap;
@@ -717,15 +904,8 @@ tr.collapsing .cell {
   text-align: center;
   color: var(--muted);
 }
-footer {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  padding: 14px 20px 18px;
-  font-size: 14px;
-}
-footer strong {
-  font-size: 16px;
+.pill.completed {
+  background: var(--found-bg);
+  color: var(--found-fg);
 }
 </style>

@@ -23,15 +23,6 @@ It started as a way to speed up year-end inventory at a retail store. Tally only
 
 Version 2 is a rewrite of the original Node CLI as an Electron + Vue 3 app. It's an alpha (`2.0.0-alpha.0`) and usable for real counts. It's built for the store's own Macs, not for public distribution.
 
-| Area | State |
-| --- | --- |
-| Scanning (keyboard-mode scanners, manual entry) | ✅ Done |
-| Shopify connection, catalog download, lookup by SKU or barcode | ✅ Done |
-| Scan screen: live table, search, locked counts with overwrite dialog | ✅ Done |
-| Review: status filters, links to Shopify admin, refresh and per-row sync, lost/found value | ✅ Done |
-| Alert sounds for unknown, duplicate and unsaved scans | ✅ Done |
-| Unsigned universal `.dmg` | ✅ Done |
-
 ## How a count works
 
 1. **Settings.** Connect to Shopify once per Mac and test the scanner.

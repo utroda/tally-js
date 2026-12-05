@@ -68,6 +68,11 @@ function deleteMessage(s: SessionSummary): string {
   return `${units} across ${codes}, started ${fmtDate(s.createdAt)}. The file moves to the Trash, so you can restore it from there.`
 }
 
+/** Open counts go to scanning; completed (locked) ones go straight to Review. */
+function open(s: SessionSummary): void {
+  go(s.closedAt ? { name: 'review', sessionId: s.id } : { name: 'scan', sessionId: s.id })
+}
+
 function detail(s: SessionSummary): string {
   const parts = [`Started ${fmtDate(s.createdAt)}`]
   if (s.snapshotAt) parts.push(`snapshot ${fmtTime(s.snapshotAt)}`)
@@ -111,11 +116,11 @@ function detail(s: SessionSummary): string {
       </section>
 
       <section v-else-if="sessions.length" class="card list">
-        <div v-for="s in sessions" :key="s.id" class="row" @click="go({ name: 'scan', sessionId: s.id })">
+        <div v-for="s in sessions" :key="s.id" class="row" @click="open(s)">
           <span class="row-main">
             <span class="row-title">
               <span class="name">{{ s.name }}</span>
-              <span v-if="s.closedAt" class="pill closed">Exported</span>
+              <span v-if="s.closedAt" class="pill closed">Completed</span>
               <span v-else class="pill open">In progress</span>
             </span>
             <span class="row-detail">{{ detail(s) }}</span>
@@ -132,7 +137,7 @@ function detail(s: SessionSummary): string {
             <span class="stat-value">{{ fmtNumber(s.codes) }}</span>
             <span class="stat-label">codes</span>
           </span>
-          <button type="button" class="btn" @click.stop="go({ name: 'scan', sessionId: s.id })">Continue</button>
+          <button type="button" class="btn" @click.stop="open(s)">{{ s.closedAt ? 'Review' : 'Continue' }}</button>
           <span class="menu-wrap">
             <button
               type="button"

@@ -108,6 +108,8 @@ function registerIpc(): void {
   )
   ipcMain.handle('sessions:syncVariant', async (_e, id: string, variantId: string) => {
     const file = await sessions.get(String(id))
+    // Checked again on save; this just skips the Shopify call.
+    if (file.session.closedAt) throw new Error('This count is completed, so it can no longer be changed.')
     const locationId = file.session.locationId ?? settings.get().locationId
     if (!locationId) throw new ShopifyError('This count has no Shopify location.')
     const variant = await shopify.fetchVariant(String(variantId), locationId)
@@ -116,6 +118,7 @@ function registerIpc(): void {
   ipcMain.handle('sessions:applySnapshot', (_e, id: string, downloadId: string) =>
     sessions.applySnapshot(String(id), takeDownload(String(downloadId)))
   )
+  ipcMain.handle('sessions:complete', (_e, id: string) => sessions.complete(String(id)))
   ipcMain.handle('sessions:delete', (_e, id: string) => sessions.delete(String(id)))
   ipcMain.handle('sessions:open', (_e, id: string) => sessions.get(String(id)))
   ipcMain.handle('sessions:scan', (_e, id: string, code: string) =>

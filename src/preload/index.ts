@@ -12,6 +12,7 @@ const api: TallyApi = {
     list: () => ipcRenderer.invoke('sessions:list'),
     create: (name, downloadId) => ipcRenderer.invoke('sessions:create', name, downloadId),
     open: (id) => ipcRenderer.invoke('sessions:open', id),
+    complete: (id) => ipcRenderer.invoke('sessions:complete', id),
     delete: (id) => ipcRenderer.invoke('sessions:delete', id),
     scan: (id, code) => ipcRenderer.invoke('sessions:scan', id, code),
     overwrite: (id, code, value) => ipcRenderer.invoke('sessions:overwrite', id, code, value),

@@ -3,6 +3,7 @@ export interface Session {
   id: string
   name: string
   createdAt: string
+  /** When the count was marked completed; its counts are locked from then on. */
   closedAt: string | null
   /** Shopify location the snapshot was taken from (Milestone 3). */
   locationId: string | null
@@ -163,6 +164,8 @@ export interface TallyApi {
     /** `downloadId`: a finished catalog download to attach as the snapshot. */
     create(name: string, downloadId?: string): Promise<Session>
     open(id: string): Promise<SessionFile>
+    /** Mark the count completed; scans, overwrites and Shopify refreshes are refused after this. */
+    complete(id: string): Promise<Session>
     /** Moves the session file to the macOS Trash. */
     delete(id: string): Promise<void>
     scan(id: string, code: string): Promise<ScanResult>

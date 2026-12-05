@@ -121,7 +121,7 @@ export class SessionStore {
    * code points at is recomputed.
    */
   async applySnapshot(id: string, snapshot: SnapshotInput): Promise<SessionFile> {
-    const s = await this.load(id)
+    const s = await this.loadOpen(id)
     const prev = new Map(s.snapshot.data.variants.map((v) => [v.variantId, v]))
     s.snapshot.data = { variants: snapshot.variants.map((v) => withBaseline(v, prev.get(v.variantId), snapshot.takenAt)) }
     await s.snapshot.write()
@@ -142,7 +142,7 @@ export class SessionStore {
 
   /** Replace one variant in the snapshot, e.g. after a single-row sync. */
   async updateVariant(id: string, variant: SnapshotVariant): Promise<SessionFile> {
-    const s = await this.load(id)
+    const s = await this.loadOpen(id)
     const i = s.snapshot.data.variants.findIndex((v) => v.variantId === variant.variantId)
     if (i === -1) throw new Error('That variant is not in this count’s Shopify snapshot.')
     s.snapshot.data.variants[i] = withBaseline(variant, s.snapshot.data.variants[i], variant.syncedAt ?? new Date().toISOString())
@@ -152,6 +152,20 @@ export class SessionStore {
     s.counts.data.rev++
     await s.counts.write()
     return this.get(id)
+  }
+
+  /**
+   * Mark a count as completed. From then on its counts and Shopify numbers
+   * are locked: scans, overwrites, refreshes and row syncs are refused.
+   */
+  async complete(id: string): Promise<Session> {
+    const s = await this.load(id)
+    const session = s.meta.data.session
+    if (!session.closedAt) {
+      session.closedAt = new Date().toISOString()
+      await s.meta.write()
+    }
+    return session
   }
 
   /** Move a count's folder to the Trash. It can be restored from there. */
@@ -177,7 +191,7 @@ export class SessionStore {
   }
 
   private async record(id: string, event: ScanEvent): Promise<ScanResult> {
-    const s = await this.load(id)
+    const s = await this.loadOpen(id)
     const matches = lookupCode(this.index(s), event.code)
     // Event and derived count are saved in the same (small) write, so a crash
     // loses at most the scan in flight.
@@ -255,6 +269,13 @@ export class SessionStore {
     this.loaded.set(id, entry)
     while (this.loaded.size > MAX_LOADED) this.loaded.delete(this.loaded.keys().next().value!)
     return entry
+  }
+
+  /** Load a count that can still be changed; completed counts are locked. */
+  private async loadOpen(id: string): Promise<Loaded> {
+    const s = await this.load(id)
+    if (s.meta.data.session.closedAt) throw new Error('This count is completed, so it can no longer be changed.')
+    return s
   }
 
   private index(s: Loaded): Map<string, SnapshotVariant[]> {

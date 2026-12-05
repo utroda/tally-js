@@ -13,7 +13,8 @@
   --text: #16181d;
   --muted: #4a505c;
   --faint: #9aa0ab;
-  --primary: #16181d;
+  --primary: #1a7f37;
+  --primary-hover: #155c29;
   --accent: #1f5fbf;
   --accent-hover: #174a94;
 
@@ -112,6 +113,9 @@ a:hover {
   border: 0;
   background: var(--primary);
   color: #fff;
+}
+.btn-primary:not(:disabled):hover {
+  background: var(--primary-hover);
 }
 .btn-lg {
   height: 44px;

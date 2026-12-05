@@ -34,9 +34,9 @@ const { windowFocused, setTiming } = useScanner({
   minLength: DEFAULT_SETTINGS.minCodeLength,
   scanField,
   onScan: (code, source) => void record(code, source),
-  paused: () => editing.value !== null,
+  paused: () => editing.value !== null || completed.value,
   onBlockedScan: () => {
-    blockedScans.value++
+    if (editing.value) blockedScans.value++
     // The dialog swallowed this scan; the counter alone is easy to miss.
     if (settings.value.sounds) playSound('error')
   }
@@ -58,6 +58,8 @@ onMounted(async () => {
 })
 
 const hasSnapshot = computed(() => Boolean(file.value?.session.snapshotAt))
+/** Completed counts are locked: scans are swallowed and counts can't be overwritten. */
+const completed = computed(() => Boolean(file.value?.session.closedAt))
 
 // Same lookup as the main process and Review (SKU/barcode, UPC/EAN leading zero).
 const codeIndex = computed(() => buildCodeIndex(file.value?.snapshot ?? []))
@@ -114,18 +116,6 @@ const filteredRows = computed(() => {
       .filter(Boolean)
       .some((s) => s!.toLowerCase().includes(q))
   )
-})
-
-const totals = computed(() => {
-  let units = 0
-  let variants = 0
-  let unknown = 0
-  for (const { count, variant } of rows.value) {
-    units += count.count
-    if (variant) variants++
-    else unknown++
-  }
-  return { units, variants, unknown }
 })
 
 const latestKey = computed(() => rows.value[0]?.key ?? null)
@@ -254,13 +244,21 @@ function focusScanField(): void {
         </template>
         <template v-else>No Shopify snapshot</template>
       </span>
-      <button type="button" class="btn btn-primary btn-sm" @click="go({ name: 'review', sessionId })">Review</button>
+      <button type="button" class="btn btn-primary btn-sm" @click="go({ name: 'review', sessionId })">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 4h6v3H9z" /><path d="M9 5.5H6a1 1 0 0 0-1 1V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6.5a1 1 0 0 0-1-1h-3" /><path d="M9 14l2 2 4-4" />
+        </svg>
+        Review
+      </button>
     </header>
 
     <p v-if="loadError" class="load-error" role="alert">Couldn't open this count: {{ loadError }}</p>
 
     <template v-else>
-      <div class="scan-bar">
+      <p v-if="completed" class="locked" role="status">
+        This count was completed {{ fmtTime(file!.session.closedAt!) }} and is locked. Scans aren't recorded and counts can't be changed.
+      </p>
+      <div v-if="!completed" class="scan-bar">
         <div class="scan-box" :class="{ blurred: !windowFocused }" @click="focusScanField">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M3 5v14M7 5v14M11 5v14M14 5v14M18 5v14M21 5v14" />
@@ -270,28 +268,16 @@ function focusScanField(): void {
             id="scan"
             ref="scanField"
             class="scan-input mono"
-            placeholder="Waiting for scanner…"
+            placeholder="Scan a barcode, or type a SKU and press Return"
             autocomplete="off"
             spellcheck="false"
           />
-          <span v-if="windowFocused" class="ready"><span class="ready-dot" />Scanner ready</span>
-          <span v-else class="not-ready" role="status"><span class="ready-dot" />Tally isn't the front app — scans go elsewhere</span>
-        </div>
-        <div class="total">
-          <div class="total-label">Units</div>
-          <div class="total-value">{{ fmtNumber(totals.units) }}</div>
-        </div>
-        <div class="total">
-          <div class="total-label">Variants</div>
-          <div class="total-value">{{ fmtNumber(totals.variants) }}</div>
-        </div>
-        <div class="total" :class="{ 'total-unknown': hasSnapshot }">
-          <div class="total-label">{{ hasSnapshot ? 'Unknown' : 'Unmatched' }}</div>
-          <div class="total-value">{{ fmtNumber(totals.unknown) }}</div>
+          <span v-if="!windowFocused" class="not-ready" role="status"><span class="ready-dot" />Tally isn't the front app — scans go elsewhere</span>
         </div>
       </div>
 
-      <div class="toolbar">
+      <section class="table-card" aria-label="Scanned items">
+      <div class="table-head">
         <span v-if="lastScan?.kind === 'error'" class="chip chip-error" role="alert">
           Couldn't save {{ lastScan.code }}: {{ lastScan.message }}
         </span>
@@ -303,11 +289,12 @@ function focusScanField(): void {
           <template v-else-if="lastScan.kind === 'duplicate'">Duplicate: {{ lastScan.code }} matches several products → {{ lastScan.count }}</template>
           <template v-else>Last scan: {{ lastScan.label }} → {{ fmtNumber(lastScan.count) }}</template>
         </span>
-        <span class="hint">Newest scans first. Counts are locked; use the pencil to overwrite one.</span>
+        <span v-else class="hint">
+          Newest scans first.<template v-if="!completed"> Counts are locked; use the pencil to overwrite one.</template>
+        </span>
         <label for="search" class="sr-only">Search this count</label>
         <input id="search" v-model="search" class="search" placeholder="Search product, SKU or barcode" autocomplete="off" />
       </div>
-
       <div ref="tableWrap" class="table-wrap">
         <table>
           <thead>
@@ -361,7 +348,7 @@ function focusScanField(): void {
               <td class="mono code muted">{{ row.variant?.barcode ?? (row.variant ? '—' : row.count.code) }}</td>
               <td class="num nowrap">
                 <input :value="row.count.count" aria-label="Counted" disabled class="count-input" />
-                <button type="button" class="pencil" :aria-label="`Overwrite count for ${row.count.code}`" @click="editing = row">
+                <button v-if="!completed" type="button" class="pencil" :aria-label="`Overwrite count for ${row.count.code}`" @click="editing = row">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                     <path d="M4 20h4L19 9l-4-4L4 16v4z" />
                   </svg>
@@ -381,6 +368,7 @@ function focusScanField(): void {
           </tbody>
         </table>
       </div>
+      </section>
     </template>
 
     <OverwriteDialog
@@ -415,6 +403,14 @@ function focusScanField(): void {
   margin-left: auto;
   font-size: 13px;
   color: var(--muted);
+}
+.locked {
+  margin: 16px 20px 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--neutral-bg);
+  font-size: 14px;
+  font-weight: 600;
 }
 .load-error {
   margin: 24px 20px;
@@ -454,7 +450,6 @@ function focusScanField(): void {
   background: transparent;
   color: var(--text);
 }
-.ready,
 .not-ready {
   display: flex;
   align-items: center;
@@ -462,11 +457,6 @@ function focusScanField(): void {
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
-}
-.ready {
-  color: var(--found);
-}
-.not-ready {
   color: var(--short);
 }
 .ready-dot {
@@ -474,37 +464,6 @@ function focusScanField(): void {
   height: 10px;
   border-radius: 5px;
   background: currentColor;
-}
-.total {
-  min-width: 96px;
-  padding: 8px 16px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-}
-.total-label {
-  font-size: 12px;
-  color: var(--muted);
-}
-.total-value {
-  font-size: 22px;
-  font-weight: 700;
-}
-.total-unknown {
-  background: var(--unknown-bg);
-  border-color: var(--unknown-border);
-}
-.total-unknown .total-label,
-.total-unknown .total-value {
-  color: var(--unknown);
-}
-
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 20px 0;
-  min-height: 48px;
 }
 .chip {
   display: flex;
@@ -540,6 +499,24 @@ tr.duplicate td {
   font-size: 13px;
   color: var(--muted);
 }
+.table-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 12px 20px 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.table-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
 .search {
   margin-left: auto;
   width: 260px;
@@ -554,10 +531,6 @@ tr.duplicate td {
 .table-wrap {
   flex: 1;
   min-height: 0;
-  margin: 12px 20px 20px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 14px;
   overflow: auto;
 }
 table {

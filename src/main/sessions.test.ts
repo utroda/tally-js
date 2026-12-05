@@ -55,6 +55,23 @@ describe('SessionStore', () => {
     expect(counts.events).toHaveLength(2)
   })
 
+  it('locks a completed count against scans, overwrites and Shopify updates', async () => {
+    const s = await store.create('Shelf A', snap([v('1', 'A', 2)]))
+    await store.scan(s.id, 'A')
+    const done = await store.complete(s.id)
+    expect(done.closedAt).toEqual(expect.any(String))
+    expect((await store.complete(s.id)).closedAt).toBe(done.closedAt)
+
+    await expect(store.scan(s.id, 'A')).rejects.toThrow(/completed/)
+    await expect(store.overwrite(s.id, 'A', 5)).rejects.toThrow(/completed/)
+    await expect(store.updateVariant(s.id, v('1', 'A', 9))).rejects.toThrow(/completed/)
+    await expect(store.applySnapshot(s.id, snap([v('1', 'A', 9)]))).rejects.toThrow(/completed/)
+
+    const cold = new SessionStore(dir, async () => undefined)
+    expect((await cold.list())[0]).toMatchObject({ closedAt: done.closedAt, units: 1 })
+    expect((await cold.get(s.id)).counts.A.count).toBe(1)
+  })
+
   it('caches Sessions-list totals and refreshes them after a scan', async () => {
     const s = await store.create('Shelf A', snap([v('1', 'A', 2), v('2', 'B', 1)]))
     await store.scan(s.id, 'A')
