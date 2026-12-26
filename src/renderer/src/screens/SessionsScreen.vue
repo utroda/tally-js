@@ -95,6 +95,7 @@ function detail(s: SessionSummary): string {
     </header>
 
     <main>
+      <p class="hello">Hello world</p>
       <div class="intro">
         <div>
           <h1>Counts</h1>
@@ -215,6 +216,11 @@ main {
   flex-direction: column;
   gap: 24px;
   overflow: auto;
+}
+.hello {
+  margin: 0;
+  font-size: 15px;
+  color: var(--muted);
 }
 .intro {
   display: flex;
