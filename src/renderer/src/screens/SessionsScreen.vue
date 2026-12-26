@@ -219,8 +219,8 @@ main {
 }
 .hello {
   margin: 0;
-  font-size: 15px;
-  color: var(--muted);
+  font-size: 20px;
+  color: var(--faint);
 }
 .intro {
   display: flex;
