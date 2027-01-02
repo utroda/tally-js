@@ -79,6 +79,13 @@ describe('buildReviewRows', () => {
     expect(after.find((r) => r.key === 'c')).toMatchObject({ status: 'not-counted', counted: 0, diff: -3 })
     expect(after.map((r) => ({ ...r, investigating: false }))).toEqual(before)
   })
+
+  it('keeps a flagged unscanned variant when its on-hand is 0 or less', () => {
+    const f = file([v('z', 'Z', null, 0), v('n', 'N', null, -2)], [])
+    f.session.investigating = ['z', 'n']
+    const rows = buildReviewRows(f)
+    expect(rows.map((r) => [r.key, r.onHand, r.investigating]).sort()).toEqual([['n', -2, true], ['z', 0, true]])
+  })
 })
 
 describe('lookupCode', () => {
