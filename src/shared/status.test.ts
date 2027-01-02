@@ -66,6 +66,19 @@ describe('buildReviewRows', () => {
     const rows = buildReviewRows(file([v('m', 'M', null, 1), v('s', 'S', null, 5)], [c('M', 1), c('S', 1)]))
     expect(rows.map((r) => r.status)).toEqual(['short', 'match'])
   })
+
+  it('marks only flagged rows as investigating, leaving their numbers alone', () => {
+    const f = file([v('a', 'A', null, 5), v('b', 'B', null, 5), v('c', 'C', null, 3), v('d', 'D', null, 3)], [c('A', 2), c('B', 2), c('NOPE', 1)])
+    const before = buildReviewRows(f)
+    expect(before.some((r) => r.investigating)).toBe(false)
+
+    f.session.investigating = ['a', 'c']
+    const after = buildReviewRows(f)
+    expect(after.filter((r) => r.investigating).map((r) => r.key).sort()).toEqual(['a', 'c'])
+    expect(after.find((r) => r.key === 'a')).toMatchObject({ status: 'short', counted: 2, diff: -3 })
+    expect(after.find((r) => r.key === 'c')).toMatchObject({ status: 'not-counted', counted: 0, diff: -3 })
+    expect(after.map((r) => ({ ...r, investigating: false }))).toEqual(before)
+  })
 })
 
 describe('lookupCode', () => {

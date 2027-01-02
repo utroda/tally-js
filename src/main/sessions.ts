@@ -154,9 +154,30 @@ export class SessionStore {
     return this.get(id)
   }
 
+  /** Flag a variant for a manual recount, or remove the flag. Only session.json is written. */
+  async setInvestigating(id: string, variantId: string, on: boolean): Promise<Session> {
+    const s = await this.loadOpen(id)
+    const session = s.meta.data.session
+    const was = session.investigating?.includes(variantId) ?? false
+    if (was === on) return session
+    const set = (flagged: boolean) => {
+      const others = (session.investigating ?? []).filter((v) => v !== variantId)
+      session.investigating = flagged ? [...others, variantId] : others
+    }
+    set(on)
+    try {
+      await s.meta.write()
+    } catch (err) {
+      // Not saved, so don't let the next read show it as if it were.
+      set(was)
+      throw err
+    }
+    return session
+  }
+
   /**
    * Mark a count as completed. From then on its counts and Shopify numbers
-   * are locked: scans, overwrites, refreshes and row syncs are refused.
+   * are locked: scans, overwrites, refreshes, row syncs and flag changes are refused.
    */
   async complete(id: string): Promise<Session> {
     const s = await this.load(id)

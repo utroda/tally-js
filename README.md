@@ -28,7 +28,7 @@ Version 2 is a rewrite of the original Node CLI as an Electron + Vue 3 app. It's
 1. **Settings.** Connect to Shopify once per Mac and test the scanner.
 2. **New count.** Name the count. Tally downloads a snapshot of every variant: SKU, barcode, titles, image, on-hand at your location, cost and price.
 3. **Scan.** Each scan is matched to a product locally, so it's instant and works if the connection drops. The table shows newest scans first: the row you just scanned flashes, and the **Last scan** column reads "just now", "2 minutes ago" and so on. Counts are locked, and changing one goes through the pencil's **Overwrite count** dialog. Codes that match nothing, or match several products, are flagged.
-4. **Review.** Filter by *Mismatched*, *Not counted*, *Unknown codes* or *Duplicates*. Products that are over, short or not counted link straight to Shopify admin, where you fix on-hand. After you fix one, sync its row to pull the new number. **Refresh Shopify numbers** re-downloads everything if the store kept selling during the count. The **Lost / Found / Net** tiles value the differences at cost and at retail, measured against on-hand when the count started.
+4. **Review.** Filter by *Mismatched*, *Not counted*, *Unknown codes*, *Duplicates* or *Under Investigation*. Products that are over, short or not counted link straight to Shopify admin, where you fix on-hand. After you fix one, sync its row to pull the new number. To recount one in the store first, press its magnifying-glass button (**Investigate**): the row moves to *Under Investigation* until you press the button again. **Refresh Shopify numbers** re-downloads everything if the store kept selling during the count. The **Lost / Found / Net** tiles value the differences at cost and at retail, measured against on-hand when the count started.
 
 Counts are saved on every scan. You can close the app at any point and continue a count later from the Sessions screen.
 
@@ -95,7 +95,7 @@ Each count is a folder in `~/Library/Application Support/Tally/sessions/<id>/` h
 
 | File | Contents | Written |
 | --- | --- | --- |
-| `session.json` | Name, dates, location, cached totals | On changes |
+| `session.json` | Name, dates, location, cached totals, products under investigation | On changes |
 | `snapshot.json` | The Shopify catalog for this count | On download, refresh or row sync |
 | `counts.json` | Counts and the scan log | On every scan |
 
