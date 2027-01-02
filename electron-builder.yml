@@ -1,0 +1,37 @@
+# Packaging for macOS.
+appId: com.tally.inventory
+productName: Tally
+copyright: Copyright © 2026
+
+directories:
+  output: dist
+  buildResources: build
+
+# electron-vite's output plus runtime dependencies (lowdb). Sources, docs,
+# tests and dev tooling stay out of the app.
+files:
+  - out/**
+  - package.json
+  - "!**/*.map"
+
+asar: true
+
+mac:
+  category: public.app-category.business
+  # Generated from build/icon.svg with `npm run icon`.
+  icon: build/icon.icns
+  target:
+    - target: dmg
+      arch: universal
+  # Unsigned for now (plan: start unsigned, sign + notarize later). Each Mac
+  # approves the app once under System Settings → Privacy & Security.
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+
+dmg:
+  title: Tally ${version}
+  artifactName: Tally-${version}-universal.${ext}
+
+# No auto-update until the app is signed.
+publish: null

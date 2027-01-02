@@ -16,3 +16,8 @@ pnpm-debug.log*
 
 # macOS-specific files
 .DS_Store
+
+# build output
+out/
+dist/
+*.tsbuildinfo

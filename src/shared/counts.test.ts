@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest'
+import { applyEvent, normalizeCode, replayEvents } from './counts'
+import type { Count, ScanEvent } from './types'
+
+const add = (code: string, at: string): ScanEvent => ({ kind: 'add', code, at, delta: 1 })
+const set = (code: string, at: string, value: number): ScanEvent => ({ kind: 'set', code, at, value })
+
+describe('normalizeCode', () => {
+  it('trims and upper-cases', () => {
+    expect(normalizeCode('  tote-nat-l \n')).toBe('TOTE-NAT-L')
+  })
+})
+
+describe('applyEvent', () => {
+  it('adds one per scan and tracks first/last times', () => {
+    const counts: Record<string, Count> = {}
+    applyEvent(counts, add('A', 't1'), 'v1')
+    const c = applyEvent(counts, add('A', 't2'), 'v1')
+    expect(c).toEqual({ code: 'A', variantId: 'v1', count: 2, firstScannedAt: 't1', lastScannedAt: 't2' })
+  })
+
+  it('overwrite sets an exact value and later scans add to it', () => {
+    const counts: Record<string, Count> = {}
+    applyEvent(counts, add('A', 't1'), null)
+    applyEvent(counts, add('A', 't2'), null)
+    expect(applyEvent(counts, set('A', 't3', 10), null).count).toBe(10)
+    expect(applyEvent(counts, add('A', 't4'), null).count).toBe(11)
+  })
+
+  it('overwrite on a never-scanned code creates it', () => {
+    const counts: Record<string, Count> = {}
+    expect(applyEvent(counts, set('B', 't1', 0), null)).toMatchObject({ count: 0, firstScannedAt: 't1' })
+  })
+})
+
+describe('replayEvents', () => {
+  it('rebuilds the same counts as applying events incrementally', () => {
+    const events = [add('A', 't1'), add('B', 't2'), add('A', 't3'), set('B', 't4', 5), add('B', 't5')]
+    const live: Record<string, Count> = {}
+    for (const e of events) applyEvent(live, e, null)
+    expect(replayEvents(events)).toEqual(live)
+    expect(live['B'].count).toBe(6)
+  })
+})
