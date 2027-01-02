@@ -136,9 +136,12 @@ export function buildReviewRows(file: SessionFile): ReviewRow[] {
   }
 
   // In stock in Shopify but never scanned. On-hand ≤ 0 and unscanned isn't a
-  // finding; variants behind a scanned duplicate code show on the Duplicate row instead.
+  // finding, unless it's flagged: that row stays until someone stops investigating.
+  // Variants behind a scanned duplicate code show on the Duplicate row instead.
   for (const variant of file.snapshot) {
-    if (byVariant.has(variant.variantId) || ambiguous.has(variant.variantId) || variant.onHand <= 0) continue
+    const investigating = flagged.has(variant.variantId)
+    if (byVariant.has(variant.variantId) || ambiguous.has(variant.variantId)) continue
+    if (variant.onHand <= 0 && !investigating) continue
     rows.push({
       key: variant.variantId,
       variant,
@@ -148,7 +151,7 @@ export function buildReviewRows(file: SessionFile): ReviewRow[] {
       onHand: variant.onHand,
       diff: -variant.onHand,
       status: 'not-counted',
-      investigating: flagged.has(variant.variantId)
+      investigating
     })
   }
 
