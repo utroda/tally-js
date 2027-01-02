@@ -28,6 +28,8 @@ export interface ReviewRow {
   onHand: number | null
   diff: number | null
   status: Status
+  /** Flagged for a manual recount (Session.investigating). */
+  investigating: boolean
 }
 
 /** Normalized SKU and barcode → the variants carrying it. */
@@ -101,6 +103,7 @@ function groupCounts(file: SessionFile): Grouped {
 
 export function buildReviewRows(file: SessionFile): ReviewRow[] {
   const { byVariant, ambiguous, unmatched } = groupCounts(file)
+  const flagged = new Set(file.session.investigating)
   const rows: ReviewRow[] = []
 
   for (const { count, matches } of unmatched) {
@@ -112,7 +115,8 @@ export function buildReviewRows(file: SessionFile): ReviewRow[] {
       counted: count.count,
       onHand: null,
       diff: null,
-      status: matches.length === 0 ? 'unknown' : 'duplicate'
+      status: matches.length === 0 ? 'unknown' : 'duplicate',
+      investigating: false
     })
   }
 
@@ -126,7 +130,8 @@ export function buildReviewRows(file: SessionFile): ReviewRow[] {
       counted,
       onHand: variant.onHand,
       diff: counted - variant.onHand,
-      status: variantStatus(counted, variant.onHand, true)
+      status: variantStatus(counted, variant.onHand, true),
+      investigating: flagged.has(variant.variantId)
     })
   }
 
@@ -142,7 +147,8 @@ export function buildReviewRows(file: SessionFile): ReviewRow[] {
       counted: 0,
       onHand: variant.onHand,
       diff: -variant.onHand,
-      status: 'not-counted'
+      status: 'not-counted',
+      investigating: flagged.has(variant.variantId)
     })
   }
 

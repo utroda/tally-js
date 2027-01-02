@@ -170,3 +170,51 @@ describe('baseline', () => {
     expect((await store.get(s.id)).snapshot[0].baseline).toMatchObject({ onHand: 5, unitCost: 2, price: null })
   })
 })
+
+describe('investigating', () => {
+  const A = 'gid://shopify/ProductVariant/1'
+  const B = 'gid://shopify/ProductVariant/2'
+  const reopened = async (id: string) => (await new SessionStore(dir, async () => undefined).get(id)).session.investigating
+
+  it('saves a flag once and removes it again', async () => {
+    const s = await store.create('Shelf A', snap([v('1', 'A', 5), v('2', 'B', 1)]))
+    await store.setInvestigating(s.id, A, true)
+    await store.setInvestigating(s.id, B, true)
+    expect((await store.setInvestigating(s.id, A, true)).investigating).toEqual([A, B])
+    expect(await reopened(s.id)).toEqual([A, B])
+
+    await store.setInvestigating(s.id, A, false)
+    expect(await reopened(s.id)).toEqual([B])
+  })
+
+  it('keeps the flag through scans, overwrites, row sync and refresh', async () => {
+    const s = await store.create('Shelf A', snap([v('1', 'A', 5)]))
+    await store.setInvestigating(s.id, A, true)
+    await store.scan(s.id, 'A')
+    expect(await reopened(s.id)).toEqual([A])
+    await store.overwrite(s.id, 'A', 3)
+    expect(await reopened(s.id)).toEqual([A])
+    expect((await store.updateVariant(s.id, v('1', 'A', 3))).session.investigating).toEqual([A])
+    expect((await store.applySnapshot(s.id, snap([v('1', 'A', 4)]))).session.investigating).toEqual([A])
+    expect(await reopened(s.id)).toEqual([A])
+  })
+
+  it('is locked on a completed count, which keeps its flags', async () => {
+    const s = await store.create('Shelf A', snap([v('1', 'A', 5), v('2', 'B', 1)]))
+    await store.setInvestigating(s.id, A, true)
+    await store.complete(s.id)
+    await expect(store.setInvestigating(s.id, B, true)).rejects.toThrow(/completed/)
+    await expect(store.setInvestigating(s.id, A, false)).rejects.toThrow(/completed/)
+    expect(await reopened(s.id)).toEqual([A])
+  })
+
+  it('writes session.json only', async () => {
+    const s = await store.create('Shelf A', snap([v('1', 'A', 5)]))
+    const mtimes = () => Promise.all(['snapshot.json', 'counts.json'].map(async (f) => (await stat(join(dir, s.id, f))).mtimeMs))
+    const before = await mtimes()
+    await new Promise((r) => setTimeout(r, 20))
+    await store.setInvestigating(s.id, A, true)
+    expect(await mtimes()).toEqual(before)
+    expect((await readJson(s.id, 'session.json')).session.investigating).toEqual([A])
+  })
+})

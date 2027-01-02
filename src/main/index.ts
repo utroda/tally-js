@@ -118,6 +118,9 @@ function registerIpc(): void {
   ipcMain.handle('sessions:applySnapshot', (_e, id: string, downloadId: string) =>
     sessions.applySnapshot(String(id), takeDownload(String(downloadId)))
   )
+  ipcMain.handle('sessions:setInvestigating', (_e, id: string, variantId: string, on: boolean) =>
+    sessions.setInvestigating(String(id), String(variantId), Boolean(on))
+  )
   ipcMain.handle('sessions:complete', (_e, id: string) => sessions.complete(String(id)))
   ipcMain.handle('sessions:delete', (_e, id: string) => sessions.delete(String(id)))
   ipcMain.handle('sessions:open', (_e, id: string) => sessions.get(String(id)))

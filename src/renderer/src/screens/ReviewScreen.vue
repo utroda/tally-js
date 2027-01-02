@@ -28,13 +28,16 @@ onMounted(async () => {
 
 const rows = computed<ReviewRow[]>(() => (file.value ? buildReviewRows(file.value) : []))
 
-type Tab = 'all' | 'mismatched' | 'not-counted' | 'unknown' | 'duplicate'
-const TABS: { id: Tab; label: string; tone: string; match: (s: Status) => boolean }[] = [
-  { id: 'all', label: 'All counted', tone: 'muted', match: (s) => s !== 'not-counted' },
-  { id: 'mismatched', label: 'Mismatched', tone: 'short', match: (s) => s === 'over' || s === 'short' },
-  { id: 'not-counted', label: 'Not counted', tone: 'short', match: (s) => s === 'not-counted' },
-  { id: 'unknown', label: 'Unknown codes', tone: 'unknown', match: (s) => s === 'unknown' },
-  { id: 'duplicate', label: 'Duplicates', tone: 'muted', match: (s) => s === 'duplicate' }
+type Tab = 'all' | 'mismatched' | 'not-counted' | 'unknown' | 'duplicate' | 'investigating'
+// A row under investigation shows on its own tab only.
+const unflagged = (match: (s: Status) => boolean) => (r: ReviewRow) => !r.investigating && match(r.status)
+const TABS: { id: Tab; label: string; tone: string; match: (r: ReviewRow) => boolean }[] = [
+  { id: 'all', label: 'All counted', tone: 'muted', match: unflagged((s) => s !== 'not-counted') },
+  { id: 'mismatched', label: 'Mismatched', tone: 'short', match: unflagged((s) => s === 'over' || s === 'short') },
+  { id: 'not-counted', label: 'Not counted', tone: 'short', match: unflagged((s) => s === 'not-counted') },
+  { id: 'unknown', label: 'Unknown codes', tone: 'unknown', match: unflagged((s) => s === 'unknown') },
+  { id: 'duplicate', label: 'Duplicates', tone: 'muted', match: unflagged((s) => s === 'duplicate') },
+  { id: 'investigating', label: 'Under Investigation', tone: 'muted', match: (r) => r.investigating }
 ]
 const tab = ref<Tab>('all')
 
@@ -73,11 +76,21 @@ function resetAnimations(): void {
 watch(tab, resetAnimations)
 onBeforeUnmount(resetAnimations)
 
+/** Collapse a row that no longer belongs on this tab. */
+function collapse(key: string): void {
+  lingering.value = withKey(lingering.value, key)
+  collapsing.value = withKey(collapsing.value, key)
+  later(COLLAPSE_MS, () => {
+    collapsing.value = withoutKey(collapsing.value, key)
+    lingering.value = withoutKey(lingering.value, key)
+  })
+}
+
 /** Called once a row's new Shopify numbers are in `file`. */
 function animateSynced(key: string): void {
   const belongs = () => {
     const row = rows.value.find((r) => r.key === key)
-    return row ? TABS.find((t) => t.id === tab.value)!.match(row.status) : false
+    return row ? TABS.find((t) => t.id === tab.value)!.match(row) : false
   }
   if (reducedMotion) return // the row simply re-filters
   lingering.value = withKey(lingering.value, key)
@@ -88,23 +101,19 @@ function animateSynced(key: string): void {
       lingering.value = withoutKey(lingering.value, key)
       return
     }
-    collapsing.value = withKey(collapsing.value, key)
-    later(COLLAPSE_MS, () => {
-      collapsing.value = withoutKey(collapsing.value, key)
-      lingering.value = withoutKey(lingering.value, key)
-    })
+    collapse(key)
   })
 }
 
 const tabCounts = computed(() =>
-  Object.fromEntries(TABS.map((t) => [t.id, rows.value.filter((r) => t.match(r.status)).length]))
+  Object.fromEntries(TABS.map((t) => [t.id, rows.value.filter((r) => t.match(r)).length]))
 )
 
 const visibleRows = computed(() => {
   const t = TABS.find((x) => x.id === tab.value)!
   const q = search.value.trim().toLowerCase()
   return rows.value.filter((r) => {
-    if (!t.match(r.status) && !lingering.value.has(r.key)) return false
+    if (!t.match(r) && !lingering.value.has(r.key)) return false
     if (!q) return true
     const v = r.variant
     return [v?.productTitle, v?.variantTitle, v?.sku, v?.barcode, ...r.codes]
@@ -182,13 +191,16 @@ function adminUrl(r: ReviewRow): string | null {
 
 const syncing = ref(new Set<string>())
 const rowErrors = ref(new Map<string, string>())
+function clearRowError(key: string): void {
+  const errors = new Map(rowErrors.value)
+  errors.delete(key)
+  rowErrors.value = errors
+}
 
 async function syncRow(r: ReviewRow): Promise<void> {
   if (!r.variant || syncing.value.has(r.key)) return
   syncing.value = new Set(syncing.value).add(r.key)
-  const errors = new Map(rowErrors.value)
-  errors.delete(r.key)
-  rowErrors.value = errors
+  clearRowError(r.key)
   try {
     // Hold the row on screen before swapping in the new numbers, so it can't
     // disappear before the flash starts.
@@ -201,6 +213,30 @@ async function syncRow(r: ReviewRow): Promise<void> {
     const next = new Set(syncing.value)
     next.delete(r.key)
     syncing.value = next
+  }
+}
+
+// --- Investigate: flag a row for a manual recount in the store ---
+const canInvestigate = (r: ReviewRow) => isFixable(r) || (r.investigating && !completed.value)
+const investigateLabel = (r: ReviewRow) => (r.investigating ? 'Stop investigating' : 'Investigate')
+const savingFlag = new Set<string>()
+
+async function toggleInvestigating(r: ReviewRow): Promise<void> {
+  if (!r.variant || savingFlag.has(r.key) || collapsing.value.has(r.key)) return
+  savingFlag.add(r.key)
+  clearRowError(r.key)
+  try {
+    const session = await window.tally.sessions.setInvestigating(props.sessionId, r.variant.variantId, !r.investigating)
+    const shown = () => visibleRows.value.some((x) => x.key === r.key)
+    const wasShown = shown()
+    flashing.value = withoutKey(flashing.value, r.key)
+    lingering.value = withoutKey(lingering.value, r.key)
+    file.value!.session = session
+    if (wasShown && !shown() && !reducedMotion) collapse(r.key)
+  } catch (e) {
+    rowErrors.value = new Map(rowErrors.value).set(r.key, errorMessage(e))
+  } finally {
+    savingFlag.delete(r.key)
   }
 }
 
@@ -363,7 +399,7 @@ watch(refresh.state, async (s) => {
               <th class="num">Diff</th>
               <th class="num" title="Difference × unit cost, against on-hand when the count started">Value</th>
               <th>Status</th>
-              <th class="sync-col"><span class="sr-only">Sync</span></th>
+              <th class="sync-col"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
@@ -424,6 +460,20 @@ watch(refresh.state, async (s) => {
               </td>
               <td class="sync-col">
                 <div class="cell">
+                <button
+                  v-if="canInvestigate(r)"
+                  type="button"
+                  class="investigate-btn"
+                  :class="{ active: r.investigating }"
+                  :disabled="syncing.has(r.key)"
+                  :aria-label="`${investigateLabel(r)} ${r.variant?.productTitle}`"
+                  :title="investigateLabel(r)"
+                  @click="toggleInvestigating(r)"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" />
+                  </svg>
+                </button>
                 <button
                   v-if="isFixable(r) || (r.variant && lingering.has(r.key))"
                   type="button"
@@ -487,12 +537,14 @@ watch(refresh.state, async (s) => {
 }
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 16px 20px 0;
 }
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   background: var(--neutral-bg);
@@ -682,8 +734,42 @@ td {
   color: var(--short);
 }
 .sync-col {
-  width: 96px;
+  width: 148px;
   text-align: right;
+  white-space: nowrap;
+}
+.sync-col button {
+  vertical-align: middle;
+}
+.investigate-btn {
+  width: 32px;
+  height: 32px;
+  margin-right: 4px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+.investigate-btn:not(:disabled):hover {
+  background: var(--info-bg);
+  color: var(--accent-hover);
+}
+.investigate-btn.active,
+.investigate-btn.active:not(:disabled):hover {
+  background: var(--accent);
+  color: #fff;
+}
+.investigate-btn.active:not(:disabled):hover {
+  background: var(--accent-hover);
+}
+.investigate-btn:disabled {
+  cursor: default;
+  opacity: 0.7;
 }
 .sync-btn {
   height: 32px;

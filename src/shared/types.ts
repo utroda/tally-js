@@ -11,6 +11,8 @@ export interface Session {
   snapshotAt: string | null
   /** Store currency (ISO code, e.g. "USD"); missing on counts started before costs were downloaded. */
   currency?: string | null
+  /** Variant IDs flagged for a manual recount in the store; missing when none ever were. */
+  investigating?: string[]
 }
 
 /** One Shopify variant, copied at count start or on refresh. */
@@ -174,6 +176,8 @@ export interface TallyApi {
     applySnapshot(id: string, downloadId: string): Promise<SessionFile>
     /** Re-read one variant's on-hand from Shopify and update it in the snapshot. */
     syncVariant(id: string, variantId: string): Promise<SessionFile>
+    /** Flag a variant for a manual recount (or remove the flag). Refused on a completed count. */
+    setInvestigating(id: string, variantId: string, on: boolean): Promise<Session>
   }
   shopify: {
     status(): Promise<ShopifyStatus>
